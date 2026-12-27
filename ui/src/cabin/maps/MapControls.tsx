@@ -1,18 +1,34 @@
 import { useEffect, useRef, useState } from 'react'
 import { useText } from '../state/text'
-import { followBearing, northUpLiveMap, recentreLiveMap, useMapBrowsing, zoomLiveMap } from './liveMap'
+import { useCabin, useLive } from '../state/store'
+import { followBearing, northUpLiveMap, recentreLiveMap, showWholeRoute, tiltLiveMap, useMapBrowsing, zoomLiveMap } from './liveMap'
+import { RoutesGlyph } from './TripSheet'
+import { useMapWords } from './words'
 
 /**
  * The Maps app's buttons over the map, like CarPlay's: zoom in and out; the compass right over the zoom pair,
  * which turns the map north up; and the arrow, once the map has been moved away from the truck or turned
- * north up, which brings the chase view back. (The wheel, dragging and right-dragging do the same with the
+ * north up, which brings the chase view back; on a route, until then, the whole of it is shown from there. (The wheel, dragging and right-dragging do the same with the
  * mouse.)
  */
 export function MapControls() {
   const browsing = useMapBrowsing((state) => state.browsing)
   const text = useText()
+  const words = useMapWords()
+  const route = useLive((state) => state.route !== null)
+  const overview = route && !browsing
   return (
     <div className="map-controls">
+      <button
+        type="button"
+        className={overview ? 'map-control map-recentre overview glass shown' : 'map-control map-recentre overview glass'}
+        aria-label={words.wholeRoute}
+        aria-hidden={!overview}
+        tabIndex={overview ? 0 : -1}
+        onClick={showWholeRoute}
+      >
+        <RoutesGlyph />
+      </button>
       <button
         type="button"
         className={browsing ? 'map-control map-recentre glass shown' : 'map-control map-recentre glass'}
@@ -25,6 +41,7 @@ export function MapControls() {
           <path d="M20.5 3.5 3.8 10.6c-.8.4-.7 1.6.2 1.8l6.6 1.1 1.1 6.6c.2.9 1.4 1 1.8.2Z" fill="currentColor" />
         </svg>
       </button>
+      <MapTilt />
       <MapCompass label={text.northUp} />
       <MapZoom />
     </div>
@@ -63,6 +80,21 @@ export function DashboardMapControls() {
     <div ref={controls} className={shown ? 'map-controls dashboard-zoom' : 'map-controls dashboard-zoom faded'}>
       <MapZoom />
     </div>
+  )
+}
+
+/** The map slanted or flat: it says what a press gives. */
+function MapTilt() {
+  const slanted = useCabin((state) => state.map3d)
+  return (
+    <button
+      type="button"
+      className="map-control map-tilt glass"
+      aria-label={slanted ? 'Flat map' : '3D map'}
+      onClick={() => tiltLiveMap(!slanted)}
+    >
+      {slanted ? '2D' : '3D'}
+    </button>
   )
 }
 

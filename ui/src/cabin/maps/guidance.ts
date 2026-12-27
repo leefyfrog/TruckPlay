@@ -8,7 +8,13 @@
  * The game's scale is about 3 to 1 in cities and 15-19 to 1 between them, so at a steady speed the
  * distance counts down several times faster out of town. That's deliberate: the
  * figures stay the game's own, matching its GPS, its jobs and the trip pill, rather than metres driven.
+ *
+ * On a route with a ferry the nodes before the crossing count more left than the SDK does (and the nodes' own
+ * distances rise at it), so the one can't be taken from the other: how far it is is counted node to node
+ * (routeDistance.ts).
  */
+
+import { fallBetween, routeAhead } from './routeDistance'
 
 export type TurnKind =
   | 'slight-left'
@@ -52,25 +58,32 @@ const ARRIVE: Step = { kind: 'arrive' }
 /**
  * The guidance along a route (`distances`: each node's distance left to the destination; `maneuvers` in
  * route order) for a truck before its node `next`, with `distanceLeft` to go; `null` without a route. A
- * turn stays next until the truck is through its junction (it's "now" while inside).
+ * turn stays next until the truck is through its junction (it's "now" while inside). `legLeft`: how much of the
+ * way between the node behind and `next` is left (`legLeftOf`), for where the SDK's figure can't say.
  */
 export function guidanceOf(
   distances: readonly number[],
   maneuvers: readonly Maneuver[],
   next: number,
   distanceLeft: number,
+  legLeft = 1,
 ): Guidance | null {
   if (distanceLeft <= 0 || distances.length === 0) return null
   const ahead = maneuvers.filter((maneuver) => maneuver.node >= next - 1)
-  const to = (maneuver: Maneuver) => Math.max(0, distanceLeft - (distances[maneuver.node] ?? 0))
+  const to = (maneuver: Maneuver) => routeAhead(distances, next, maneuver.node, distanceLeft, legLeft)
   const [first, second] = ahead
   if (!first) return { step: ARRIVE, distance: distanceLeft, then: null }
   const distance = to(first)
-  const after: [Step, number] = second ? [{ kind: 'turn', maneuver: second }, to(second)] : [ARRIVE, distanceLeft]
+  // How far the step after it is behind it: from the truck once it's in the junction, else from the junction.
+  const behind = second
+    ? to(second) - distance
+    : first.node < next
+      ? distanceLeft
+      : fallBetween(distances, first.node, distances.length - 1)
   return {
     step: { kind: 'turn', maneuver: first },
     distance,
-    then: after[1] - distance <= THEN_WITHIN ? after[0] : null,
+    then: behind <= THEN_WITHIN ? (second ? { kind: 'turn', maneuver: second } : ARRIVE) : null,
   }
 }
 
@@ -85,8 +98,9 @@ export function guidanceLine(
   route: { id: number; distances: readonly number[]; maneuvers: readonly Maneuver[] },
   next: number,
   distanceLeft: number,
+  legLeft = 1,
 ): string {
-  const guidance = guidanceOf(route.distances, route.maneuvers, next, distanceLeft)
+  const guidance = guidanceOf(route.distances, route.maneuvers, next, distanceLeft, legLeft)
   const count = `route ${route.id}: ${route.distances.length} nodes, ${route.maneuvers.length} turns`
   const at = `node ahead ${next}, distance left ${Math.round(distanceLeft)} m (the game's telemetry)`
   if (!guidance) return `${count}; ${at}; no guidance shown`

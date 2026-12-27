@@ -1,4 +1,4 @@
-//! SCS telemetry → [`westplay_shared::Telemetry`] in the bridge.
+//! SCS telemetry → [`truckplay_shared::Telemetry`] in the bridge.
 //!
 //! Channel callbacks update a local snapshot; at the end of every game frame the snapshot is published to
 //! the shared memory. The truck's identity comes from the "truck" configuration event and is published
@@ -6,13 +6,17 @@
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use westplay_shared::{FixedStr, JobInfo, Telemetry, TruckInfo};
+use truckplay_shared::{
+    FixedStr, HAPPENED_CANCELLED, HAPPENED_DELIVERED, HAPPENED_FINED, HAPPENED_TOLL, Happened, JobInfo, Telemetry,
+    TruckInfo, Vehicle,
+};
 
 use crate::scs::{
     ChannelCallback, ConfigurationEvent, EventCallback, SCS_RESULT_OK, SCS_TELEMETRY_EVENT_CONFIGURATION,
-    SCS_TELEMETRY_EVENT_FRAME_END, SCS_TELEMETRY_EVENT_PAUSED, SCS_TELEMETRY_EVENT_STARTED, SCS_U32_NIL,
+    SCS_TELEMETRY_EVENT_FRAME_END, SCS_TELEMETRY_EVENT_GAMEPLAY, SCS_TELEMETRY_EVENT_PAUSED,
+    SCS_TELEMETRY_EVENT_STARTED, SCS_U32_NIL,
     SCS_VALUE_TYPE_BOOL, SCS_VALUE_TYPE_DPLACEMENT, SCS_VALUE_TYPE_FLOAT, SCS_VALUE_TYPE_FPLACEMENT,
     SCS_VALUE_TYPE_S32, SCS_VALUE_TYPE_U32, ScsValue, TelemetryInitParamsV100,
 };
@@ -135,6 +139,59 @@ const CHANNELS: &[(&str, u32, Field)] = &[
     ("multiplayer.time.offset", SCS_VALUE_TYPE_S32, Field::MultiplayerTimeOffset),
 ];
 
+/// How the truck is ([`Vehicle`]): each channel and where its value goes. A game without one of them (an older one)
+/// leaves it as it is.
+type VehicleField = fn(&mut Vehicle) -> &mut f32;
+const VEHICLE_CHANNELS: &[(&str, VehicleField)] = &[
+    ("truck.water.temperature", |v| &mut v.water_temperature),
+    ("truck.oil.temperature", |v| &mut v.oil_temperature),
+    ("truck.oil.pressure", |v| &mut v.oil_pressure),
+    ("truck.brake.air.pressure", |v| &mut v.air_pressure),
+    ("truck.battery.voltage", |v| &mut v.battery_voltage),
+    ("truck.adblue", |v| &mut v.ad_blue),
+    ("truck.fuel.consumption.average", |v| &mut v.consumption),
+    ("truck.odometer", |v| &mut v.odometer),
+    ("truck.wear.engine", |v| &mut v.engine_damage),
+    ("truck.wear.transmission", |v| &mut v.transmission_damage),
+    ("truck.wear.cabin", |v| &mut v.cabin_damage),
+    ("truck.wear.chassis", |v| &mut v.chassis_damage),
+    ("truck.wear.wheels", |v| &mut v.wheels_damage),
+    ("trailer.wear.chassis", |v| &mut v.trailer_chassis_damage),
+    ("trailer.wear.body", |v| &mut v.trailer_body_damage),
+    ("trailer.wear.wheels", |v| &mut v.trailer_wheels_damage),
+    ("job.cargo.damage", |v| &mut v.cargo_damage),
+];
+/// In-game minutes until the driver must rest: whole, unlike the rest.
+const REST_CHANNEL: &str = "rest.stop";
+
+static VEHICLE: Mutex<Vehicle> = Mutex::new(Vehicle {
+    water_temperature: 0.0,
+    oil_temperature: 0.0,
+    oil_pressure: 0.0,
+    air_pressure: 0.0,
+    battery_voltage: 0.0,
+    ad_blue: 0.0,
+    ad_blue_capacity: 0.0,
+    fuel_capacity: 0.0,
+    consumption: 0.0,
+    odometer: 0.0,
+    engine_damage: 0.0,
+    transmission_damage: 0.0,
+    cabin_damage: 0.0,
+    chassis_damage: 0.0,
+    wheels_damage: 0.0,
+    trailer_chassis_damage: 0.0,
+    trailer_body_damage: 0.0,
+    trailer_wheels_damage: 0.0,
+    cargo_damage: 0.0,
+    rest_in: 0,
+    rest_known: false,
+});
+/// Every how many game frames it's published: it changes slowly.
+const VEHICLE_EVERY: u32 = 30;
+static VEHICLE_FRAMES: AtomicU32 = AtomicU32::new(0);
+static HAPPENED: AtomicU32 = AtomicU32::new(0);
+
 /// Registers the telemetry channels and events. Called from `scs_telemetry_init`.
 ///
 /// # Safety
@@ -150,6 +207,7 @@ pub unsafe fn register(params: &TelemetryInitParamsV100) {
             SCS_TELEMETRY_EVENT_PAUSED,
             SCS_TELEMETRY_EVENT_STARTED,
             SCS_TELEMETRY_EVENT_CONFIGURATION,
+            SCS_TELEMETRY_EVENT_GAMEPLAY,
         ] {
             let result = register_event(event, on_event, std::ptr::null_mut());
             if result != SCS_RESULT_OK {
@@ -171,6 +229,21 @@ pub unsafe fn register(params: &TelemetryInitParamsV100) {
             }
         }
         log!("telemetry: {registered}/{} channels registered", CHANNELS.len());
+        let mut missing = Vec::new();
+        for (index, &(name, _)) in VEHICLE_CHANNELS.iter().enumerate() {
+            let Ok(c_name) = CString::new(name) else { continue };
+            let (value, context) = (SCS_VALUE_TYPE_FLOAT, index as *mut c_void);
+            if register_channel(c_name.as_ptr(), SCS_U32_NIL, value, 0, on_vehicle_channel, context) != SCS_RESULT_OK {
+                missing.push(name);
+            }
+        }
+        if let Ok(c_name) = CString::new(REST_CHANNEL)
+            && register_channel(c_name.as_ptr(), SCS_U32_NIL, SCS_VALUE_TYPE_S32, 0, on_rest, std::ptr::null_mut())
+                != SCS_RESULT_OK
+        {
+            missing.push(REST_CHANNEL);
+        }
+        log!("telemetry: the truck's own channels, missing: {missing:?}");
     }
 }
 
@@ -196,6 +269,13 @@ unsafe fn on_game_event(event: u32, info: *const c_void) {
         if event == SCS_TELEMETRY_EVENT_CONFIGURATION {
             if let Some(configuration) = (info as *const ConfigurationEvent).as_ref() {
                 on_configuration(configuration);
+            }
+            return;
+        }
+        if event == SCS_TELEMETRY_EVENT_GAMEPLAY {
+            // Laid out as a configuration event is (the SDK's `scs_telemetry_gameplay_event_t`).
+            if let Some(gameplay) = (info as *const ConfigurationEvent).as_ref() {
+                on_gameplay(gameplay);
             }
             return;
         }
@@ -238,9 +318,14 @@ unsafe fn on_game_event(event: u32, info: *const c_void) {
                     };
                     bridge.plugin.telemetry.write(&published);
                 }
+                if VEHICLE_FRAMES.fetch_add(1, Ordering::Relaxed) % VEHICLE_EVERY == 0
+                    && let Some(bridge) = bridge::get()
+                {
+                    bridge.plugin.vehicle.write(&VEHICLE.lock().unwrap_or_else(|e| e.into_inner()));
+                }
                 let (speed, paused) = (snapshot.speed, snapshot.paused);
                 drop(snapshot);
-                // Whether the player's keys type into WestPlay's field: they stop the moment the truck moves.
+                // Whether the player's keys type into TruckPlay's field: they stop the moment the truck moves.
                 crate::typing::update(speed, paused);
                 // The end of a frame is on the game's main thread, where its navigator may be changed.
                 crate::navigation::serve();
@@ -269,6 +354,78 @@ unsafe fn on_configuration(configuration: &ConfigurationEvent) {
     }
 }
 
+/// Passes on what the game says happened: a delivery, a job cancelled, a fine, a toll.
+///
+/// # Safety
+/// `gameplay` is the game's, alive through the call (an event's `info`).
+unsafe fn on_gameplay(gameplay: &ConfigurationEvent) {
+    // SAFETY: the SDK's strings, nul-terminated and alive through the call; checked for none first.
+    unsafe {
+        if gameplay.id.is_null() {
+            return;
+        }
+        let mut happened = Happened {
+            kind: match CStr::from_ptr(gameplay.id).to_bytes() {
+                b"job.delivered" => HAPPENED_DELIVERED,
+                b"job.cancelled" => HAPPENED_CANCELLED,
+                b"player.fined" => HAPPENED_FINED,
+                b"player.tollgate.paid" => HAPPENED_TOLL,
+                _ => return,
+            },
+            ..Default::default()
+        };
+        for attribute in gameplay.attributes() {
+            let value = &attribute.value;
+            match CStr::from_ptr(attribute.name).to_bytes() {
+                b"revenue" | b"cancel.penalty" | b"fine.amount" | b"pay.amount" => happened.amount = value.s64(),
+                b"distance.km" => happened.distance = value.float(),
+                b"earned.xp" => happened.xp = value.s32(),
+                b"cargo.damage" => happened.damage = value.float(),
+                b"fine.offence" => happened.offence = FixedStr::new(&value.string().unwrap_or_default()),
+                _ => {}
+            }
+        }
+        // The game's own process in it: the first of one game isn't taken for the first of the last.
+        let number = HAPPENED.fetch_add(1, Ordering::Relaxed) + 1;
+        happened.count = (std::process::id() << 8) | (number & 0xff);
+        log!("the game says: kind {}, {}, {} km", happened.kind, happened.amount, happened.distance);
+        if let Some(bridge) = bridge::get() {
+            bridge.plugin.happened.write(&happened);
+        }
+    }
+}
+
+/// # Safety
+/// As [`on_channel`], `context` the index in [`VEHICLE_CHANNELS`].
+unsafe extern "system" fn on_vehicle_channel(
+    _name: *const c_char,
+    _index: u32,
+    value: *const ScsValue,
+    context: *mut c_void,
+) {
+    // SAFETY: `value` is the SDK's, a float as registered, alive through the call, or null (none: as if new).
+    unsafe {
+        crate::hooks::contained("a truck channel", (), || {
+            let Some((_, field)) = VEHICLE_CHANNELS.get(context as usize) else { return };
+            let value = value.as_ref().map_or(0.0, ScsValue::float);
+            *field(&mut VEHICLE.lock().unwrap_or_else(|e| e.into_inner())) = if value.is_finite() { value } else { 0.0 };
+        });
+    }
+}
+
+/// # Safety
+/// As [`on_channel`].
+unsafe extern "system" fn on_rest(_name: *const c_char, _index: u32, value: *const ScsValue, _context: *mut c_void) {
+    // SAFETY: `value` is the SDK's, an integer as registered, alive through the call, or null (none).
+    unsafe {
+        crate::hooks::contained("the rest channel", (), || {
+            let mut vehicle = VEHICLE.lock().unwrap_or_else(|e| e.into_inner());
+            let value = value.as_ref().map(ScsValue::s32);
+            (vehicle.rest_in, vehicle.rest_known) = (value.unwrap_or(0), value.is_some());
+        });
+    }
+}
+
 /// # Safety
 /// As [`on_configuration`].
 unsafe fn on_truck(configuration: &ConfigurationEvent) {
@@ -293,6 +450,14 @@ unsafe fn on_truck(configuration: &ConfigurationEvent) {
                 }
                 b"cabin.position" => {
                     cabin = attribute.value.fvector().unwrap_or_default();
+                    continue;
+                }
+                b"fuel.capacity" => {
+                    VEHICLE.lock().unwrap_or_else(|e| e.into_inner()).fuel_capacity = attribute.value.float();
+                    continue;
+                }
+                b"adblue.capacity" => {
+                    VEHICLE.lock().unwrap_or_else(|e| e.into_inner()).ad_blue_capacity = attribute.value.float();
                     continue;
                 }
                 _ => {}

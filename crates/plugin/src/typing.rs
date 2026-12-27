@@ -1,5 +1,5 @@
-//! Typing on the player's own keyboard into the WestPlay text field selected (the bridge's
-//! [`westplay_shared::TypingBlock`]).
+//! Typing on the player's own keyboard into the TruckPlay text field selected (the bridge's
+//! [`truckplay_shared::TypingBlock`]).
 //!
 //! While the truck stands still, a field selected then takes the keyboard: every key press becomes what
 //! the player's Windows keyboard layout types (Turkish Q types ı ğ ü, AltGr and accent keys work), queued for
@@ -11,7 +11,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use westplay_shared::{TypedKey, TypingState};
+use truckplay_shared::{TypedKey, TypingState};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, GetKeyboardState, ToUnicodeEx, VK_APPS, VK_BACK, VK_CONTROL, VK_ESCAPE, VK_F1, VK_F24, VK_LWIN,
     VK_MENU, VK_RETURN, VK_RWIN, VK_SNAPSHOT,
@@ -26,7 +26,7 @@ const MOVING_KMH: f32 = 1.0;
 static TYPING: AtomicBool = AtomicBool::new(false);
 static GATE: Mutex<Gate> = Mutex::new(Gate { seen: 0, armed: 0 });
 
-/// Whether the player's keys type into WestPlay's field (and so none reach the game but its own).
+/// Whether the player's keys type into TruckPlay's field (and so none reach the game but its own).
 pub fn typing() -> bool {
     TYPING.load(Ordering::Acquire)
 }
@@ -70,6 +70,32 @@ impl Gate {
             self.armed = 0;
         }
         if self.armed == selection { TypingState::Typing } else { TypingState::Paused }
+    }
+}
+
+/// The keys the game has seen go down, by their code. A key held as typing begins (the brake, standing still) is the
+/// game's until it's let go: its release kept from the game too, the game held it down for good.
+pub struct Held([AtomicBool; 256]);
+
+impl Held {
+    pub const fn new() -> Self {
+        Self([const { AtomicBool::new(false) }; 256])
+    }
+
+    /// Whether the game gets the key `code` going `down` or coming up: while the player types (`typed`: a key that's
+    /// TruckPlay's then), only the release of one it saw go down.
+    pub fn game_gets(&self, code: u32, down: bool, typed: bool) -> bool {
+        let Some(held) = self.0.get(code as usize) else { return !typed };
+        if typed {
+            return !down && held.swap(false, Ordering::AcqRel);
+        }
+        held.store(down, Ordering::Release);
+        true
+    }
+
+    /// Whether the game saw the key `code` go down and not yet come up.
+    pub fn holds(&self, code: u32) -> bool {
+        self.0.get(code as usize).is_some_and(|held| held.load(Ordering::Acquire))
     }
 }
 
@@ -182,6 +208,21 @@ mod tests {
         // A letter is the layout's; with Ctrl, nothing.
         assert_eq!(key_meaning(u32::from(b'V'), false), None);
         assert_eq!(key_meaning(u32::from(b'C'), true), Some(None));
+    }
+
+    #[test]
+    fn a_key_held_as_typing_begins_still_comes_up_for_the_game() {
+        let held = Held::new();
+        let brake = u32::from(b'S');
+        assert!(held.game_gets(brake, true, false), "braking");
+        // Typing: its repeats aren't the game's, its release is, once; then it types as any key.
+        assert!(!held.game_gets(brake, true, true) && held.holds(brake));
+        assert!(held.game_gets(brake, false, true) && !held.holds(brake));
+        assert!(!held.game_gets(brake, true, true));
+        assert!(!held.game_gets(brake, false, true), "one the game never saw go down");
+        // Let go before typing: nothing's held.
+        assert!(held.game_gets(brake, true, false) && held.game_gets(brake, false, false));
+        assert!(!held.game_gets(brake, false, true));
     }
 
     #[test]

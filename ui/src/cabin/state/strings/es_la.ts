@@ -120,8 +120,8 @@ export const strings: Strings = {
   safari: {
     ...spain.safari,
     searchOrEnter: 'Buscar o ingresar nombre del sitio web',
-    notConnected: 'Safari no puede abrir la página porque la computadora no está conectada a Internet.',
-    timedOut: 'Safari no puede abrir la página porque el servidor dejó de responder.',
+    notConnected: 'Scanari no puede abrir la página porque la computadora no está conectada a Internet.',
+    timedOut: 'Scanari no puede abrir la página porque el servidor dejó de responder.',
     tryAgain: 'Volver a intentar',
     searchEngine: 'Motor de búsqueda',
   },

@@ -29,7 +29,7 @@ export const youtubePlayer: MusicPlayer = {
       return
     }
     const before = previousVideo()
-    if (positionNow() > 5 || !before) command({ action: 'seek', seconds: 0 })
+    if (positionNow() > 3 || !before) command({ action: 'seek', seconds: 0 })
     else play(before, false)
   },
   subscribe: (changed) =>

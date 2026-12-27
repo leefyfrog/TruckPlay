@@ -23,6 +23,11 @@ export type DestinationKind =
   | 'ferry'
   | 'train'
   | 'city'
+  /** Anywhere on a road the player pointed at (Choose on map): not one of the map's places. */
+  | 'point'
+
+/** The kinds of the map's own places. */
+export type NamedKind = Exclude<DestinationKind, 'point'>
 
 export interface Destination {
   kind: DestinationKind
@@ -44,7 +49,7 @@ export interface Destination {
 const loading = new Map<string, Promise<Destination[] | null>>()
 
 /** The places of a map (its `places` file), each loaded once. */
-function loadPlaces(url: string): Promise<Destination[] | null> {
+export function loadPlaces(url: string): Promise<Destination[] | null> {
   let places = loading.get(url)
   if (!places) {
     places = fetch(url)
@@ -113,7 +118,7 @@ export function searchPlaces(
   places: readonly Destination[],
   query: string,
   from: [number, number] | null,
-  kindNames: Record<DestinationKind, string>,
+  kindNames: Record<NamedKind, string>,
   distanceOf: (place: Destination) => number = (place) => distanceTo(place, from),
 ): Destination[] {
   const asked = words(query)
@@ -122,7 +127,7 @@ export function searchPlaces(
   const found: { place: Destination; group: number; distance: number }[] = []
   for (const place of places) {
     const own = words(`${place.name ?? ''} ${place.localized ?? ''}`)
-    const all = [...own, ...words(place.city ?? ''), ...words(kindNames[place.kind])]
+    const all = [...own, ...words(place.city ?? ''), ...words(place.kind === 'point' ? '' : kindNames[place.kind])]
     if (!asked.every((word) => all.some((there) => there.startsWith(word)))) continue
     const names = [place.name, place.localized].filter((name): name is string => !!name).map(fold)
     const group = names.some((name) => name.startsWith(whole))

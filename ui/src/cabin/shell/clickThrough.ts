@@ -21,11 +21,22 @@ export function routeClicksDuringTransitions(): () => void {
   return () => window.removeEventListener('click', onClick, true)
 }
 
+/** Whether an element shows, and takes clicks. */
+function shows(element: HTMLElement): boolean {
+  return (
+    element.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+    getComputedStyle(element).pointerEvents !== 'none' &&
+    !element.closest('[inert]')
+  )
+}
+
 /** The enabled button at a point of the page, by layout: the sidebar's first, otherwise the last in order. */
 export function buttonAt(x: number, y: number): HTMLButtonElement | null {
   const contains = (button: HTMLButtonElement) => {
     const rect = button.getBoundingClientRect()
-    return !button.disabled && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
+    const under = !button.disabled && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
+    // Not one of a page kept behind the one shown (an app's other tabs, faded out or taking no clicks).
+    return under && shows(button)
   }
   const sidebar = [...document.querySelectorAll<HTMLButtonElement>('.sidebar button')].find(contains)
   if (sidebar) return sidebar

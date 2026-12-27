@@ -13,7 +13,7 @@
 //! the list (the map has some, for states not out yet) is a DLC no one has. Two states' guards are taken to need
 //! both, so that no road shows that the player can't drive.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 
 use crate::countries::Countries;
 use crate::files::{FileError, GameFiles};
@@ -228,12 +228,12 @@ mod tests {
         assert_eq!(read_guards(b"\0dlc_nv\0other\0"), None, "one name is no list");
     }
 
-    /// The installed game's own list (`WESTPLAY_ATS_EXE`: its `amtrucks.exe`), as measured 2026-10-28 on 1.61.3.18
+    /// The installed game's own list (`TRUCKPLAY_ATS_EXE`: its `amtrucks.exe`), as measured 2026-10-28 on 1.61.3.18
     /// and 2026-11-04 on 1.62.1.1.
     #[test]
-    #[ignore = "needs the game: WESTPLAY_ATS_EXE"]
+    #[ignore = "needs the game: TRUCKPLAY_ATS_EXE"]
     fn reads_the_games_own_list() {
-        let exe = std::fs::read(std::env::var("WESTPLAY_ATS_EXE").expect("WESTPLAY_ATS_EXE")).unwrap();
+        let exe = std::fs::read(std::env::var("TRUCKPLAY_ATS_EXE").expect("TRUCKPLAY_ATS_EXE")).unwrap();
         let guards = read_guards(&exe).expect("a list");
         assert_eq!((guards.len(), guards[0].as_str(), guards[21].as_str()), (57, "dlc_nv", "dlc_mt"));
         assert_eq!(guards[56], "dlc_sd_and_wy");

@@ -1,7 +1,6 @@
 import { formatGameTime } from '../../shared/format'
 import { useAppIcon, useClockStyle, useScreenProfile } from '../state/hooks'
 import { type AppId, APPS } from '../state/apps'
-import { LAUNCH_STYLE, useCarriesLaunch } from '../state/launch'
 import { homeButtonTarget, sidebarApps } from '../state/navigation'
 import { go, useCabin, useLive } from '../state/store'
 import { useText } from '../state/text'
@@ -23,7 +22,7 @@ export function Sidebar() {
 
   return (
     // Its own transition name: it stays put while screens change (shell/transitions.css).
-    <aside className="sidebar glass lg-system" style={{ viewTransitionName: 'sidebar' }}>
+    <aside className="sidebar glass lg-system">
       <div className="status">
         <div className="time">{gameTime === null ? '--:--' : formatGameTime(gameTime, clock)}</div>
         {/* Placeholder until the phone remote (planned) reports the real phone. */}
@@ -37,7 +36,7 @@ export function Sidebar() {
         ))}
       </nav>
       <div className="sidebar-actions">
-        {/* Not on WestPlay's tablet: it's no truck's screen, nothing to hand back to (owner 2026-11-11). */}
+        {/* Not on TruckPlay's tablet: it's no truck's screen, nothing to hand back to (owner 2026-11-11). */}
         {!tablet && (
           <button
             type="button"
@@ -64,22 +63,20 @@ export function Sidebar() {
 }
 
 /**
- * A sidebar app. Its icon has a transition name of its own, for the window growing out of it and shrinking back
- * into it. When it opens its app, the window grows out of a copy laid exactly over it for that moment.
+ * A sidebar app: its window grows out of its icon and shrinks back into it (state/launch.ts).
  */
 function RecentApp({ app, current }: { app: AppId; current: boolean }) {
-  const launching = useCarriesLaunch(app, { kind: 'icon', origin: 'sidebar' })
   const icon = useAppIcon(APPS[app].icon)
   const text = useText()
   return (
     <button
       type="button"
+      data-app={app}
       aria-current={current ? 'page' : undefined}
       aria-label={text.apps[app]}
       onClick={() => go({ type: 'openApp', app }, 'sidebar')}
     >
-      <img src={icon} alt="" style={{ viewTransitionName: `recent-${app}`, viewTransitionClass: 'recent' }} />
-      {launching && <img className="launch-copy" src={icon} alt="" style={LAUNCH_STYLE} />}
+      <img src={icon} alt="" />
     </button>
   )
 }

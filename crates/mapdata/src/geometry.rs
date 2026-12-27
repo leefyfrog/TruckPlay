@@ -1,6 +1,6 @@
 //! Turning the map's nodes and items into shapes on the ground plane (x east, z south, metres).
 
-use std::collections::HashMap;
+use crate::fast::HashMap;
 
 use crate::prefab::PrefabNode;
 use crate::sector::Node;
@@ -247,7 +247,7 @@ pub fn join_lines(lines: &[Vec<Point>], snap: f32) -> Vec<JoinedLine> {
     let cell = snap.max(SAME);
     let cell_of = |p: Point| ((p[0] / cell).floor() as i64, (p[1] / cell).floor() as i64);
     // Each line end, by the cell it's in: which line, and whether it's the line's start.
-    let mut cells: HashMap<(i64, i64), Vec<(usize, bool)>> = HashMap::new();
+    let mut cells: HashMap<(i64, i64), Vec<(usize, bool)>> = HashMap::default();
     for (index, line) in lines.iter().enumerate().filter(|(_, line)| line.len() >= 2) {
         cells.entry(cell_of(line[0])).or_default().push((index, true));
         cells.entry(cell_of(line[line.len() - 1])).or_default().push((index, false));
@@ -474,7 +474,7 @@ mod tests {
         let cell = snap.max(SAME);
         let cell_of = |p: Point| ((p[0] / cell).floor() as i64, (p[1] / cell).floor() as i64);
         // Each line end, by the cell it's in: which line, and whether it's the line's start.
-        let mut cells: HashMap<(i64, i64), Vec<(usize, bool)>> = HashMap::new();
+        let mut cells: HashMap<(i64, i64), Vec<(usize, bool)>> = HashMap::default();
         for (index, line) in lines.iter().enumerate().filter(|(_, line)| line.len() >= 2) {
             cells.entry(cell_of(line[0])).or_default().push((index, true));
             cells.entry(cell_of(line[line.len() - 1])).or_default().push((index, false));

@@ -1,10 +1,10 @@
-//! A map built in WestPlay's map builder, `westplay-maps.exe` (westplay_setup::map_builder): started for the one
-//! map, told what to build on its standard input, heard on its standard output, and ended with WestPlay (a job
-//! object that ends what's in it once WestPlay's last handle on it is gone, WestPlay ending or crashing). What it
-//! says on its standard error (a panic, a native crash) goes into WestPlay's log; a build that ends without
+//! A map built in TruckPlay's map builder, `truckplay-maps.exe` (truckplay_setup::map_builder): started for the one
+//! map, told what to build on its standard input, heard on its standard output, and ended with TruckPlay (a job
+//! object that ends what's in it once TruckPlay's last handle on it is gone, TruckPlay ending or crashing). What it
+//! says on its standard error (a panic, a native crash) goes into TruckPlay's log; a build that ends without
 //! saying how is that map failing, the others still made.
 //!
-//! Without the builder (a development build that hasn't built it) the map is built in WestPlay's own process, as it
+//! Without the builder (a development build that hasn't built it) the map is built in TruckPlay's own process, as it
 //! was before 2.2.2, with Windows' allocator either way.
 
 use std::io::{BufRead, BufReader, Write};
@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use westplay_setup::map_builder::{self, ALLOCATOR_VARIABLE, Failure, MIMALLOC, Request, Said};
+use truckplay_setup::map_builder::{self, ALLOCATOR_VARIABLE, Failure, MIMALLOC, Request, Said};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -25,6 +25,8 @@ use windows::Win32::System::Threading::TerminateProcess;
 
 /// No console window for the builder (Windows' `CREATE_NO_WINDOW`).
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// The builder's priority (Windows' `BELOW_NORMAL_PRIORITY_CLASS`).
+const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 
 /// How many of the builder's last lines on its standard error are kept, for why it ended.
 const LAST_LINES: usize = 40;
@@ -33,7 +35,7 @@ const LAST_LINES: usize = 40;
 #[derive(Default)]
 pub struct Builds {
     stopped: AtomicBool,
-    /// The build running to end ([`Builds::interrupt`], or all stopped): a build in WestPlay's own process ends at
+    /// The build running to end ([`Builds::interrupt`], or all stopped): a build in TruckPlay's own process ends at
     /// its next step by it (`map::build`'s stop).
     ending: Arc<AtomicBool>,
     /// The builder running, by its process's handle (kept open by its `Child` while it's here).
@@ -85,18 +87,18 @@ pub fn build(builder: Option<&Path>, request: &Request, builds: &Builds, said: &
     }
 }
 
-/// In WestPlay's own process: a panic is this map failing; ended ([`Builds::interrupt`], or stopped), it stops at
+/// In TruckPlay's own process: a panic is this map failing; ended ([`Builds::interrupt`], or stopped), it stops at
 /// its next step.
 fn here(request: &Request, builds: &Builds, said: &mut dyn FnMut(Said)) -> Said {
     let _effort = request.fast.then(crate::maps::total_memory).flatten().map(|total| {
-        westplay_mapdata::threads::Effort::full(westplay_mapdata::threads::room_on(total, crate::maps::free_memory))
+        truckplay_mapdata::threads::Effort::full(truckplay_mapdata::threads::room_on(total, crate::maps::free_memory))
     });
     let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         map_builder::build(request, Some(builds.ending.clone()), said, &crate::maps::process_memory)
     }));
     built.unwrap_or_else(|panic| {
         let what = crate::maps::panic_message(&*panic);
-        Said::Failed(Failure::Error { error: format!("WestPlay couldn't make it ({what})") })
+        Said::Failed(Failure::Error { error: format!("TruckPlay couldn't make it ({what})") })
     })
 }
 
@@ -104,7 +106,9 @@ fn here(request: &Request, builds: &Builds, said: &mut dyn FnMut(Said)) -> Said 
 fn in_builder(builder: &Path, request: &Request, builds: &Builds, said: &mut dyn FnMut(Said)) -> Said {
     let failed = |error: String| Said::Failed(Failure::Error { error });
     let mut command = Command::new(builder);
-    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // After everything else on the PC: with every thread of it at work, what the player does goes first.
+    command.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
     if request.fast {
         command.env(ALLOCATOR_VARIABLE, MIMALLOC);
     } else {
@@ -114,7 +118,7 @@ fn in_builder(builder: &Path, request: &Request, builds: &Builds, said: &mut dyn
         Ok(child) => child,
         Err(error) => return failed(format!("the map builder couldn't start: {error}")),
     };
-    end_with_westplay(child.as_raw_handle());
+    end_with_truckplay(child.as_raw_handle());
     // Known to `builds`, to be ended if they stop or it's interrupted; either meanwhile: ended now.
     *builds.running.lock().unwrap_or_else(|e| e.into_inner()) = Some(child.as_raw_handle() as isize);
     if builds.ending.load(Ordering::Acquire) {
@@ -196,13 +200,13 @@ fn said_last(errors: &[String]) -> Option<String> {
     errors.iter().rev().find(useful).map(|line| line.trim().to_owned())
 }
 
-/// Puts the process `child` in the job WestPlay's builders run in, which ends them once WestPlay's handle on it
-/// goes (WestPlay ending, or crashing): a builder never goes on alone.
-fn end_with_westplay(child: std::os::windows::io::RawHandle) {
+/// Puts the process `child` in the job TruckPlay's builders run in, which ends them once TruckPlay's handle on it
+/// goes (TruckPlay ending, or crashing): a builder never goes on alone.
+fn end_with_truckplay(child: std::os::windows::io::RawHandle) {
     static JOB: OnceLock<Option<isize>> = OnceLock::new();
     let job = JOB.get_or_init(|| {
-        // SAFETY: a new job of WestPlay's, its limits set from a local of the size the call is told; the handle is
-        // kept (never closed) for WestPlay's life.
+        // SAFETY: a new job of TruckPlay's, its limits set from a local of the size the call is told; the handle is
+        // kept (never closed) for TruckPlay's life.
         unsafe {
             let job = CreateJobObjectW(None, None).ok()?;
             let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -221,10 +225,10 @@ fn end_with_westplay(child: std::os::windows::io::RawHandle) {
         // SAFETY: the job's handle, kept open, and the child's, alive while `child` is.
         Some(job) => unsafe {
             if let Err(error) = AssignProcessToJobObject(HANDLE(*job as *mut _), HANDLE(child)) {
-                log!("map builder: not put in WestPlay's job ({error}): it would outlive WestPlay");
+                log!("map builder: not put in TruckPlay's job ({error}): it would outlive TruckPlay");
             }
         },
-        None => log!("map builder: WestPlay's job couldn't be made: a builder would outlive WestPlay"),
+        None => log!("map builder: TruckPlay's job couldn't be made: a builder would outlive TruckPlay"),
     }
 }
 
@@ -261,7 +265,7 @@ mod said_last_tests {
             r"attempt to subtract with overflow (thread '<unnamed>' (17) panicked at crates\mapdata\src\surface\raised.rs:400:5:)"
         );
         // A native crash: its own line, the last.
-        let crashed = vec!["westplay-maps crashed: access violation in westplay-maps.exe+0x1234".to_owned()];
+        let crashed = vec!["truckplay-maps crashed: access violation in truckplay-maps.exe+0x1234".to_owned()];
         assert_eq!(said_last(&crashed).unwrap(), crashed[0]);
         // Only the note: nothing to say.
         let note = vec!["note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace".to_owned()];
@@ -302,8 +306,8 @@ mod said_last_tests {
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use westplay_setup::game::{self, Kind};
-    use westplay_setup::profiles::Profile;
+    use truckplay_setup::game::{self, Kind};
+    use truckplay_setup::profiles::Profile;
 
     fn request(game: game::Game, maps: PathBuf, fast: bool) -> Request {
         Request { game, profile: Profile::new_player(Kind::Ets2), language: None, maps, fast }
@@ -319,7 +323,7 @@ mod tests {
         }
     }
 
-    /// A builder that says nothing it should and ends: this map failing, with why, never WestPlay waiting on it.
+    /// A builder that says nothing it should and ends: this map failing, with why, never TruckPlay waiting on it.
     #[test]
     fn a_builder_that_ends_without_finishing_fails_the_map_saying_so() {
         let not_a_builder = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join("whoami.exe");
@@ -347,7 +351,7 @@ mod tests {
     #[test]
     fn stopping_ends_the_builder_building() {
         // A builder that never says anything nor ends: a loop in a batch file, in its one process.
-        let dir = std::env::temp_dir().join(format!("westplay-stop-builder-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("truckplay-stop-builder-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let builder = dir.join("builds-forever.bat");
         std::fs::write(&builder, "@echo off\r\n:again\r\ngoto again\r\n").unwrap();
@@ -373,7 +377,7 @@ mod tests {
     /// A builder interrupted (the game started) is ended then, and says so once; the next build still starts.
     #[test]
     fn interrupting_ends_only_the_builder_building() {
-        let dir = std::env::temp_dir().join(format!("westplay-interrupt-builder-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("truckplay-interrupt-builder-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let builder = dir.join("builds-forever.bat");
         std::fs::write(&builder, "@echo off\r\n:again\r\ngoto again\r\n").unwrap();
@@ -398,20 +402,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The base game's map built by the real builder (`WESTPLAY_MAP_BUILDER`: its file, e.g. the release build's),
-    /// into `WESTPLAY_MAP_OUT`, faster with `WESTPLAY_MAP_FAST`: its progress heard, and built.
+    /// The base game's map built by the real builder (`TRUCKPLAY_MAP_BUILDER`: its file, e.g. the release build's),
+    /// into `TRUCKPLAY_MAP_OUT`, faster with `TRUCKPLAY_MAP_FAST`: its progress heard, and built.
     #[test]
     #[ignore = "builds a whole map with the installed game: minutes"]
     fn the_builder_builds_the_base_games_map() {
-        let builder = PathBuf::from(std::env::var_os("WESTPLAY_MAP_BUILDER").expect("WESTPLAY_MAP_BUILDER"));
-        let out = PathBuf::from(std::env::var_os("WESTPLAY_MAP_OUT").expect("WESTPLAY_MAP_OUT"));
-        let fast = std::env::var_os("WESTPLAY_MAP_FAST").is_some();
+        let builder = PathBuf::from(std::env::var_os("TRUCKPLAY_MAP_BUILDER").expect("TRUCKPLAY_MAP_BUILDER"));
+        let out = PathBuf::from(std::env::var_os("TRUCKPLAY_MAP_OUT").expect("TRUCKPLAY_MAP_OUT"));
+        let fast = std::env::var_os("TRUCKPLAY_MAP_FAST").is_some();
         let game = game::find(Kind::Ets2).into_iter().next().expect("ETS2 installed");
-        // In the game's language, as WestPlay asks.
-        let documents = westplay_setup::places::game_documents(Kind::Ets2).expect("the game's documents");
+        // In the game's language, as TruckPlay asks.
+        let documents = truckplay_setup::places::game_documents(Kind::Ets2).expect("the game's documents");
         let language = std::fs::read_to_string(documents.join("config.cfg"))
             .ok()
-            .and_then(|config| westplay_mapdata::locale::game_language(&config));
+            .and_then(|config| truckplay_mapdata::locale::game_language(&config));
         let started = std::time::Instant::now();
         let (mut said, mut most) = (0, 0u64);
         let builds = Builds::default();

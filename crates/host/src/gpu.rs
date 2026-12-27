@@ -80,6 +80,16 @@ unsafe impl Sync for SharedFrame {}
 
 impl SharedFrame {
     pub fn new(gpu: &Gpu, width: u32, height: u32, generation: u32) -> Result<Self> {
+        Self::named(gpu, width, height, truckplay_shared::frame_texture_name(generation))
+    }
+
+    /// The instrument cluster's.
+    pub fn cluster(gpu: &Gpu, generation: u32) -> Result<Self> {
+        let (width, height) = (truckplay_shared::CLUSTER_WIDTH, truckplay_shared::CLUSTER_HEIGHT);
+        Self::named(gpu, width, height, truckplay_shared::cluster_texture_name(generation))
+    }
+
+    fn named(gpu: &Gpu, width: u32, height: u32, name: String) -> Result<Self> {
         // SAFETY: the device is alive (`gpu`); the description and the handle out are locals.
         unsafe {
             let desc = D3D11_TEXTURE2D_DESC {
@@ -98,7 +108,7 @@ impl SharedFrame {
             gpu.device.CreateTexture2D(&desc, None, Some(&mut texture))?;
             let texture: ID3D11Texture2D = texture.ok_or_else(windows::core::Error::empty)?;
             let mutex = texture.cast()?;
-            let name = HSTRING::from(westplay_shared::frame_texture_name(generation));
+            let name = HSTRING::from(name);
             // The name stays resolvable for as long as this handle is open.
             let handle = texture.cast::<IDXGIResource1>()?.CreateSharedHandle(
                 None,
@@ -114,14 +124,14 @@ impl SharedFrame {
     pub fn try_lock(&self) -> Lock {
         let hr =
             // SAFETY: the keyed mutex is this frame's own, alive as long as it; zero timeout, only a status back.
-            unsafe { (Interface::vtable(&self.mutex).AcquireSync)(self.mutex.as_raw(), westplay_shared::FRAME_KEY, 0) };
+            unsafe { (Interface::vtable(&self.mutex).AcquireSync)(self.mutex.as_raw(), truckplay_shared::FRAME_KEY, 0) };
         lock_of(hr.0)
     }
 
     pub fn unlock(&self) {
         // SAFETY: released only by the holder: `unlock` follows a `try_lock` that held it.
         unsafe {
-            let _ = self.mutex.ReleaseSync(westplay_shared::FRAME_KEY);
+            let _ = self.mutex.ReleaseSync(truckplay_shared::FRAME_KEY);
         }
     }
 }

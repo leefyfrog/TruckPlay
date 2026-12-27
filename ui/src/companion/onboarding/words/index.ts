@@ -1,9 +1,11 @@
+import { wordsOnDemand } from '../../../shared/wordsOnDemand'
+import { words as english } from './en_us'
 import type { MapStage } from '../../useHostStatus'
 import type { KeyPreset } from '../../useSettings'
 
 /**
  * The onboarding's words, in each of the game's 43 languages (by the game's own codes: `locale/<code>` in
- * its archives). It speaks the game's language, as WestPlay does in the cab; before the game was ever
+ * its archives). It speaks the game's language, as TruckPlay does in the cab; before the game was ever
  * started, Windows' ([`languageOf`]); English for a language the game doesn't have. Where the onboarding
  * names something in the game (its Mod Manager, its question about advanced SDK features, its OK button),
  * it uses the game's own words for it in that language, from the game's `localization.sui`
@@ -81,14 +83,14 @@ export interface Words {
     otherCarPlay: { title: string; text: string }
     trucks: string
     truckNotYet: string
-    /** Under the trucks: why only these (WestPlay is on the trucks that have CarPlay in real life). */
+    /** Under the trucks: why only these (TruckPlay is on the trucks that have CarPlay in real life). */
     otherTrucks: string
     notInMods: string
     notInGame: string
     /** The trucks' names that have words in them; the others are names alone. */
     scania7: string
     scaniaSmartDash: string
-    /** The tablet's row: any truck, with WestPlay's tablet (a dashboard toy, its name in the game's shop). */
+    /** The tablet's row: any truck, with TruckPlay's tablet (a dashboard toy, its name in the game's shop). */
     anyTruckTablet: string
     profiles: string
     profileCount: Plural
@@ -191,10 +193,10 @@ export interface Words {
   }
 }
 
-const WORDS: Record<string, Words> = Object.fromEntries(
-  Object.entries(import.meta.glob<Words>('./[a-z][a-z]_[a-z][a-z].ts', { eager: true, import: 'words' })).map(
-    ([path, words]) => [path.slice(2, -3), words],
-  ),
+/** Each language's words, fetched as it's first shown. */
+export const WORDS = wordsOnDemand<Words>(
+  import.meta.glob<Words>(['./[a-z][a-z]_[a-z][a-z].ts', '!./en_us.ts'], { import: 'words' }),
+  english,
 )
 
 /** The game's language codes, for a language Windows shows (BCP 47): its region or script decides between a
@@ -248,26 +250,24 @@ export function languageOf(tags: readonly string[]): string {
   for (const tag of tags) {
     const known = BY_LANGUAGE[tag.split('-')[0].toLowerCase()]
     const code = typeof known === 'function' ? known(tag) : known
-    if (code && WORDS[code]) return code
+    if (code && WORDS.has(code)) return code
   }
   return 'en_us'
 }
 
-/** The language WestPlay speaks here: the one the player chose (Setup), or the game's (`game`, the one its
- * `config.cfg` was last set to), or Windows' for a game never started. */
-export function chosenLanguage(chosen: string | null | undefined, game: string | null): string {
-  if (chosen && WORDS[chosen]) return chosen
-  return game ?? languageOf(navigator.languages)
+/** The language TruckPlay speaks here: English, whatever the game's or Windows' is, or another the player chose (Setup). */
+export function chosenLanguage(chosen: string | null | undefined): string {
+  return chosen && WORDS.has(chosen) ? chosen : 'en_us'
 }
 
-/** The words in the game's language `code` (English for one without). */
+/** The words in the game's language `code` once fetched; English until then. */
 export function wordsFor(code: string): Words {
-  return WORDS[code] ?? WORDS.en_us
+  return WORDS.now(code)
 }
 
 /** The languages there are words for. */
 export function languages(): string[] {
-  return Object.keys(WORDS).sort()
+  return WORDS.codes()
 }
 
 /** `template` with each `{name}` filled in. */
@@ -287,5 +287,6 @@ export function list(words: Words, names: string[]): string {
 }
 
 export function percent(words: Words, done: number): string {
-  return new Intl.NumberFormat(words.locale, { style: 'percent' }).format(done)
+  // All of it only once it's done: 99.6% is 99%.
+  return new Intl.NumberFormat(words.locale, { style: 'percent' }).format(done < 1 ? Math.min(done, 0.99) : 1)
 }

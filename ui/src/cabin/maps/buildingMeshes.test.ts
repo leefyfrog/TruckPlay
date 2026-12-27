@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { lightAt, readModel, readTile } from './buildingMeshes'
+import { flatTriangles, lightAt, readModel, readTile } from './buildingMeshes'
 
 /** A model's file as crates/mapdata meshes.rs writes it: one level, a triangle. */
 function modelBytes(): ArrayBuffer {
@@ -65,5 +65,14 @@ describe('buildingMeshes', () => {
     const [tx, ty] = lightAt(90)
     expect(tx).toBeCloseTo(0.498, 3)
     expect(ty).toBeCloseTo(0.2875, 3)
+  })
+})
+
+describe('buildings lying flat', () => {
+  it('are drawn without their walls', () => {
+    // A box: x, up, z; its roof, then a wall.
+    const vertices = new Int16Array([0, 9, 0, 9, 9, 0, 9, 9, 9, 0, 0, 0, 9, 0, 0])
+    expect(flatTriangles(vertices, new Uint16Array([0, 1, 2, 0, 1, 3, 1, 3, 4]))).toEqual(new Uint16Array([0, 1, 2]))
+    expect(flatTriangles(vertices, new Uint16Array([0, 1, 3]))).toBeNull()
   })
 })

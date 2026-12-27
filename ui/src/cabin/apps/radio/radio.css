@@ -1,0 +1,72 @@
+/* Radio (RadioApp.tsx): Player's look (player/player.css) with its own key colour, its icon's. */
+
+.shell .radio-app {
+  --pl-key: #1fb8a8;
+}
+
+.shell .radio-search {
+  flex: 1;
+  min-width: 0;
+  max-width: 460px;
+  margin-left: auto;
+}
+
+.shell .radio-app .text-field {
+  background: var(--apple-fill-tertiary);
+}
+
+.shell .radio-tabs {
+  flex: none;
+  display: flex;
+  gap: 10px;
+  padding: 0 32px 12px;
+}
+
+.shell .radio-tabs button {
+  height: 50px;
+  padding: 0 24px;
+  border-radius: 999px;
+  background: var(--apple-card);
+  color: var(--apple-label);
+  font-size: calc(19px * var(--text-scale, 1));
+  font-weight: 600;
+}
+
+.shell .radio-tabs button[aria-pressed='true'] {
+  background: var(--pl-key);
+  color: #fff;
+}
+
+.shell .radio-row {
+  display: flex;
+  align-items: center;
+  /* A game's list is some two hundred long: only the rows in sight are laid out. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 84px;
+}
+
+.shell .radio-row .pl-row {
+  flex: 1;
+  min-width: 0;
+}
+
+.shell .radio-star {
+  color: var(--apple-label-tertiary);
+}
+
+.shell .radio-star.on {
+  color: var(--pl-key);
+}
+
+.shell .radio-tile {
+  color: #fff;
+  font-size: 28px;
+  font-weight: 700;
+}
+
+.shell .radio-note {
+  margin: 0;
+  padding: 24px 8px;
+  font-size: calc(19px * var(--text-scale, 1));
+  color: var(--apple-label-secondary);
+}

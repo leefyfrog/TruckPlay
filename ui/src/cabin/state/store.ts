@@ -1,12 +1,17 @@
 import { create } from 'zustand'
-import { createJSONStorage, persist } from 'zustand/middleware'
+import { persist } from 'zustand/middleware'
+import { keptStorage } from './keptStorage'
 import {
+  type ClusterColor,
+  type ClusterTheme,
+  type ClusterView,
   type Equalizer,
   FLAT,
   type HostMessage,
   type GameWeather,
   hasTruck,
   type JobInfo,
+  type AssistantEvent,
   IS_DEMO,
   type KeybindAction,
   isInHost,
@@ -15,6 +20,7 @@ import {
   type Telemetry,
   toEqualizer,
   type TruckInfo,
+  type Units,
 } from '../../shared/host'
 import type { Maneuver, TurnKind } from '../maps/guidance'
 import {
@@ -28,6 +34,7 @@ import {
   receiveState as receiveSpotifyState,
 } from '../apps/spotify/spotify'
 import { receiveAnswer, receiveState, useYouTube } from '../apps/youtube/youtube'
+import { receiveFound, receivePlayback as receiveRadioPlayback, receiveStations, receiveTitle } from '../apps/radio/radio'
 import { receiveFolder, receivePlayback as receivePlayerPlayback } from '../apps/player/player'
 import {
   receiveClosed as receiveSafariClosed,
@@ -44,9 +51,16 @@ import {
   receivePlayback as receiveYouTubeMusicPlayback,
   receiveState as receiveYouTubeMusicState,
 } from '../apps/youtubeMusic/youtubeMusic'
+import * as webApps from '../apps/webApps/webApps'
+import { notify } from './notice'
+import { receiveGameRate } from '../apps/tools/fpsTest'
+import { setSeen, stir, useRest } from './stir'
+import { receiveHappened, receiveVehicle } from '../apps/truck/drive'
+import { dimmed } from './nightDim'
+import { setVolumeStep } from '../apps/keybinds'
 import { useKeyboard } from '../keyboard/store'
 import { receiveMapFolder } from '../maps/mapData'
-import { receiveDetours, receiveFollowed, receiveRouteAnswer, receiveRoutes } from '../maps/routeChange'
+import { receiveDetours, receiveNear, receiveFollowed, receiveRouteAnswer, receiveRoutes } from '../maps/routeChange'
 import { type Point, restLine, type RouteNode, routeSpans } from '../maps/route'
 import { DEFAULT_WALLPAPER_ID } from '../wallpapers'
 import { isReleasedApp } from './apps'
@@ -65,6 +79,7 @@ import type { OemMode } from './oem'
 import { INITIAL_POWER, power, type PowerEvent, type PowerState } from './power'
 import { isScreenLayoutId, type ScreenLayoutId } from './screen'
 import { DEFAULT_TEXT_SIZE, STEPS_ADDED_BELOW, toTextSize } from './textSize'
+import { CURSOR_SIZES, toStep, ZOOMS } from './zoom'
 
 /** The Dashboard's widgets the player can turn off (turn-by-turn always shows while there's a route). */
 export type DashboardWidget = 'nowPlaying' | 'destination' | 'weather'
@@ -86,6 +101,11 @@ interface CabinState {
   /** The Dashboard's map filling it while driving, the screen left alone (Settings › Dashboard; owner
    * 2026-11-03): off, the widgets always shown. */
   mapGrows: boolean
+  /** The Dashboard's map as large as the Dashboard, the next turn and the widgets small over it (Settings › Dashboard):
+   * off, beside it. */
+  mapLarge: boolean
+  /** The map at a slant, seen from behind the truck; off, flat from above (the Maps app's button). */
+  map3d: boolean
   /** The clock in 24-hour time (Settings › Date & Time; owner 2026-10-28): off, 12-hour with AM and PM. */
   hours24: boolean
   /** The apps' text size, a step of `TEXT_SIZES` (Settings › Appearance › Text Size). */
@@ -93,6 +113,34 @@ interface CabinState {
   /** Every glass surface flat and solid, nothing behind it showing through (Settings › Appearance, as iOS's
    * Accessibility one; owner 2026-11-16: "make the sidebar and any liquid glass element flat"). */
   reduceTransparency: boolean
+  /** Light mode, as set in the companion window (the host sends it), for weaker PCs: the glass flat whatever
+   * `reduceTransparency` says, the map at half the frames and without 3D buildings. Kept, as the map is made before the
+   * host says it. */
+  light: boolean
+  /** The PC has memory to spare, and a graphics card with room beside the game, as the host says: kept, as `light` is. */
+  roomy: boolean
+  strongGraphics: boolean
+  /** How large everything on the screen is, and the cursor, percent (zoom.ts): kept with TruckPlay's settings, and here
+   * so the page starts at it. */
+  zoom: number
+  cursorSize: number
+  /** How much of its full size the map is drawn at, percent, as set there too (`null`: as light mode says). */
+  mapSharpness: number | null
+  /** Whether the screen rests while nothing happens on it (rest.ts). Kept by the host. */
+  rest: boolean
+  /** TruckPlay's instrument cluster over the truck's own (the host's setting: Settings › Dashboard). */
+  cluster: boolean
+  /** What it shows and in what colour; and the units everything's in. The host's settings too. */
+  clusterView: ClusterView
+  clusterTheme: ClusterTheme
+  clusterColor: ClusterColor
+  /** Notifications on it. */
+  clusterNotices: boolean
+  /** Its warnings of what's in the blind spots. */
+  clusterBlind: boolean
+  units: Units
+  /** The frames a second given to the game; `null`: automatic. Kept by the host. */
+  fps: number | null
   /** The truck's own strip: kept (`auto`) or not, as set in the companion window (the host sends it). */
   oemMode: OemMode
   /** Whether the map's buildings rise from it, as set in the companion window (the host sends it). */
@@ -100,7 +148,7 @@ interface CabinState {
   /** Whether its roads rise to their real heights, as set there too. */
   mapRoads: boolean
   /** The player's own tone curve (Settings › Equalizer), and whether it plays (Custom) or the speakers as tuned
-   * (Recommended, flat): kept with WestPlay's settings, the host sends them. */
+   * (Recommended, flat): kept with TruckPlay's settings, the host sends them. */
   equalizer: Equalizer
   equalizerCustom: boolean
   /** The screen's brightness (Settings › Appearance): the slider's place, 0 to 1, full at 1. The host scales the
@@ -108,9 +156,9 @@ interface CabinState {
   brightness: number
   power: PowerState
   /**
-   * The screen is handed back to the truck (its stock screen shows, with WestPlay's button to come back),
-   * like CarPlay's car button. Not kept: WestPlay comes back with every power-up, like CarPlay reconnecting.
-   * Never on WestPlay's tablet, which is no truck's screen: nothing would show there (owner 2026-11-11).
+   * The screen is handed back to the truck (its stock screen shows, with TruckPlay's button to come back),
+   * like CarPlay's car button. Not kept: TruckPlay comes back with every power-up, like CarPlay reconnecting.
+   * Never on TruckPlay's tablet, which is no truck's screen: nothing would show there (owner 2026-11-11).
    */
   truckScreen: boolean
   navigate(action: NavigationAction): void
@@ -119,11 +167,22 @@ interface CabinState {
   setDashboardWidget(widget: DashboardWidget, shown: boolean): void
   setAlbumArt(shown: boolean): void
   setMapGrows(on: boolean): void
+  setMapLarge(on: boolean): void
+  setCluster(on: boolean): void
+  setClusterView(view: ClusterView): void
+  setClusterTheme(theme: ClusterTheme): void
+  setClusterColor(color: ClusterColor): void
+  setClusterNotices(on: boolean): void
+  setClusterBlind(on: boolean): void
+  setUnits(units: Units): void
   setHours24(on: boolean): void
   setTextSize(step: number): void
   setReduceTransparency(on: boolean): void
+  /** Chosen in Settings: applied, and kept with TruckPlay's settings. */
+  chooseZoom(zoom: number): void
+  chooseCursorSize(size: number): void
   /** One band of the curve, set in Settings › Equalizer (choosing Custom): played by every player, and kept with
-   * WestPlay's settings. */
+   * TruckPlay's settings. */
   setEqualizerBand(band: keyof Equalizer, db: number): void
   /** Custom (the curve plays) or Recommended (flat), the curve kept either way. */
   chooseEqualizer(custom: boolean): void
@@ -131,7 +190,7 @@ interface CabinState {
   resetEqualizer(): void
   setBrightness(level: number): void
   setOemMode(mode: OemMode): void
-  /** The player's choice, in Settings: applied, and kept with WestPlay's settings. */
+  /** The player's choice, in Settings: applied, and kept with TruckPlay's settings. */
   chooseOemMode(mode: OemMode): void
   powerEvent(event: PowerEvent): void
   setTruckScreen(shown: boolean): void
@@ -146,11 +205,23 @@ type Persisted = Pick<
   | 'dashboardWidgets'
   | 'albumArt'
   | 'mapGrows'
+  | 'mapLarge'
+  | 'map3d'
   | 'hours24'
   | 'textSize'
   | 'reduceTransparency'
+  | 'light'
+  | 'roomy'
+  | 'strongGraphics'
+  | 'zoom'
   | 'brightness'
 >
+
+/** The sizes as chosen here, for the host to keep (and to draw its cursor by). */
+function tellSizes(): void {
+  const { zoom, cursorSize } = useCabin.getState()
+  if (isInHost()) postToHost({ type: 'screenSizes', zoom, cursorSize })
+}
 
 const ALL_WIDGETS: Record<DashboardWidget, boolean> = { nowPlaying: true, destination: true, weather: true }
 
@@ -163,9 +234,26 @@ export const useCabin = create<CabinState>()(
       dashboardWidgets: ALL_WIDGETS,
       albumArt: true,
       mapGrows: true,
+      mapLarge: true,
+      map3d: true,
       hours24: true,
       textSize: DEFAULT_TEXT_SIZE,
       reduceTransparency: false,
+      light: false,
+      roomy: false,
+      strongGraphics: false,
+      zoom: 100,
+      cursorSize: 100,
+      mapSharpness: null,
+      rest: true,
+      cluster: true,
+      clusterView: 'map',
+      clusterTheme: 'truckplay',
+      clusterColor: 'auto',
+      clusterNotices: true,
+      clusterBlind: true,
+      units: 'auto',
+      fps: null,
       oemMode: 'auto',
       mapBuildings: true,
       mapRoads: true,
@@ -177,16 +265,55 @@ export const useCabin = create<CabinState>()(
       setAppearanceMode: (appearanceMode) => set({ appearanceMode }),
       setWallpaper: (id) => {
         set({ wallpaperId: id })
-        // Kept with WestPlay's settings, where the companion's Customize sees it.
+        // Kept with TruckPlay's settings, where the companion's Customize sees it.
         if (isInHost()) postToHost({ type: 'wallpaper', id })
       },
       setDashboardWidget: (widget, shown) =>
         set((state) => ({ dashboardWidgets: { ...state.dashboardWidgets, [widget]: shown } })),
       setAlbumArt: (albumArt) => set({ albumArt }),
       setMapGrows: (mapGrows) => set({ mapGrows }),
+      setMapLarge: (mapLarge) => set({ mapLarge }),
+      setCluster: (cluster) => {
+        set({ cluster })
+        if (isInHost()) postToHost({ type: 'clusterOn', on: cluster })
+      },
+      setClusterView: (clusterView) => {
+        set({ clusterView })
+        if (isInHost()) postToHost({ type: 'clusterView', view: clusterView })
+      },
+      setClusterTheme: (clusterTheme) => {
+        // In its own colours, as the host has it too.
+        set({ clusterTheme, clusterColor: 'auto' })
+        if (isInHost()) postToHost({ type: 'clusterTheme', theme: clusterTheme })
+      },
+      setClusterNotices: (clusterNotices) => {
+        set({ clusterNotices })
+        if (isInHost()) postToHost({ type: 'clusterNotices', on: clusterNotices })
+      },
+      setClusterColor: (clusterColor) => {
+        set({ clusterColor })
+        if (isInHost()) postToHost({ type: 'clusterColor', color: clusterColor })
+      },
+      setClusterBlind: (clusterBlind) => {
+        set({ clusterBlind })
+        if (isInHost()) postToHost({ type: 'clusterBlind', on: clusterBlind })
+      },
+      setUnits: (units) => {
+        set({ units })
+        useLive.setState(({ gameMph }) => ({ mph: inMiles(units, gameMph) }))
+        if (isInHost()) postToHost({ type: 'units', units })
+      },
       setHours24: (hours24) => set({ hours24 }),
       setTextSize: (step) => set({ textSize: toTextSize(step) }),
       setReduceTransparency: (reduceTransparency) => set({ reduceTransparency }),
+      chooseZoom: (zoom) => {
+        set({ zoom: toStep(ZOOMS, zoom) })
+        tellSizes()
+      },
+      chooseCursorSize: (size) => {
+        set({ cursorSize: toStep(CURSOR_SIZES, size) })
+        tellSizes()
+      },
       setEqualizerBand: (band, db) => {
         const equalizer = toEqualizer({ ...useCabin.getState().equalizer, [band]: db })
         set({ equalizer, equalizerCustom: true })
@@ -230,7 +357,7 @@ export const useCabin = create<CabinState>()(
         }
         return kept
       },
-      storage: createJSONStorage(() => localStorage),
+      storage: keptStorage(),
       partialize: (state): Persisted => ({
         navigation: state.navigation,
         appearanceMode: state.appearanceMode,
@@ -238,12 +365,18 @@ export const useCabin = create<CabinState>()(
         dashboardWidgets: state.dashboardWidgets,
         albumArt: state.albumArt,
         mapGrows: state.mapGrows,
+        mapLarge: state.mapLarge,
+        map3d: state.map3d,
         hours24: state.hours24,
         textSize: state.textSize,
         reduceTransparency: state.reduceTransparency,
+        light: state.light,
+        roomy: state.roomy,
+        strongGraphics: state.strongGraphics,
+        zoom: state.zoom,
         brightness: state.brightness,
       }),
-      // Stored data comes from an earlier version of WestPlay (or was edited): keep only what is valid.
+      // Stored data comes from an earlier version of TruckPlay (or was edited): keep only what is valid.
       merge: (stored, current) => ({ ...current, ...sanitize(stored as Partial<Persisted> | undefined) }),
     },
   ),
@@ -257,7 +390,7 @@ function sanitize(stored: Partial<Persisted> | undefined): Partial<Persisted> {
     result.navigation = {
       route,
       recents: recents.filter(isReleasedApp),
-      // Saved before WestPlay remembered it: the screen shown, or the Dashboard (where it starts).
+      // Saved before TruckPlay remembered it: the screen shown, or the Dashboard (where it starts).
       base: base === 'home' || base === 'dashboard' ? base : route.kind === 'home' ? 'home' : 'dashboard',
     }
   }
@@ -274,13 +407,24 @@ function sanitize(stored: Partial<Persisted> | undefined): Partial<Persisted> {
   }
   if (typeof stored.albumArt === 'boolean') result.albumArt = stored.albumArt
   if (typeof stored.mapGrows === 'boolean') result.mapGrows = stored.mapGrows
+  if (typeof stored.mapLarge === 'boolean') result.mapLarge = stored.mapLarge
+  if (typeof stored.map3d === 'boolean') result.map3d = stored.map3d
   if (typeof stored.hours24 === 'boolean') result.hours24 = stored.hours24
   if (stored.textSize !== undefined) result.textSize = toTextSize(stored.textSize)
   if (typeof stored.reduceTransparency === 'boolean') result.reduceTransparency = stored.reduceTransparency
+  if (typeof stored.light === 'boolean') result.light = stored.light
+  if (typeof stored.roomy === 'boolean') result.roomy = stored.roomy
+  if (typeof stored.strongGraphics === 'boolean') result.strongGraphics = stored.strongGraphics
+  if (stored.zoom !== undefined) result.zoom = toStep(ZOOMS, stored.zoom)
   if (typeof stored.brightness === 'number' && Number.isFinite(stored.brightness)) {
     result.brightness = Math.max(0, Math.min(1, stored.brightness))
   }
   return result
+}
+
+/** Whether speeds and distances are in miles: as chosen, or as the game has it. */
+function inMiles(units: Units, game: boolean): boolean {
+  return units === 'auto' ? game : units === 'mph'
 }
 
 function isRoute(route: unknown): route is Route {
@@ -295,13 +439,13 @@ export interface LiveState {
   truck: TruckInfo | null
   /** The player's job (`null`: none). */
   job: JobInfo | null
-  /** The kind of screen the game draws WestPlay on; `null` until it has drawn one. */
+  /** The kind of screen the game draws TruckPlay on; `null` until it has drawn one. */
   screenLayout: ScreenLayoutId | null
   /** The cities whose garages the player owns, and their headquarters' (none until the host has read their
    * save). */
   ownedGarages: string[]
   headquarters: string | null
-  /** The player plays on a map by HVT, which WestPlay doesn't allow: the game's language to say so in.
+  /** The player plays on a map by HVT, which TruckPlay doesn't allow: the game's language to say so in.
    * `null`: not (or not known yet). */
   hvtMap: { language: string | null } | null
   /** The game's language (its `g_lang_init`, e.g. `tr_tr`; `null` until the host has read it). */
@@ -314,6 +458,8 @@ export interface LiveState {
   /** The player's profile is in miles and mph (its `g_mph`, Options › Regional settings): every speed and
    * distance shown in them; else kilometres and km/h. */
   mph: boolean
+  /** That, whatever units are chosen here (`units`), which `mph` goes by. */
+  gameMph: boolean
   /** How far the clock where the truck is runs from the game's time, minutes: its country's time zone with
    * the profile's time zones on, else 0 (state/timeZone.ts). Every clock shown adds it (`cabClock`). */
   clockShift: number
@@ -334,6 +480,9 @@ export interface LiveState {
   routeNext: number
   /** The player's stops along the route: their map nodes' indices in it, ascending. */
   routeStops: readonly number[]
+  /** Their map nodes, and the route's last (uids, hex; `null`: not known). */
+  routeStopNodes: readonly (string | null)[]
+  routeEnd: string | null
   /** The routes offered for the `routes` request `id` that the host has read so far, drawn as the game's route is, by
    * their place among them. */
   offeredLines: { id: number; lines: (Point[] | undefined)[] } | null
@@ -355,6 +504,11 @@ export interface LiveState {
   spectrum: readonly number[]
   /** The host draws the screen's cursor (`cursor` message): the page draws none of its own then. */
   cursorByHost: boolean
+  /** Whether the cab's screen can be seen now, and whether the game is short of frames (the host's words). */
+  watched: boolean
+  strain: boolean
+  /** The screen black and still, for the FPS test's turns without TruckPlay (apps/tools/fpsTest.ts). */
+  resting: boolean
 }
 
 /** TruckersMP's players around the player, from its SDK: its game server's id, the player's own number on it,
@@ -378,10 +532,13 @@ export const useLive = create<LiveState>()(() => ({
   chosenLanguage: null,
   timeZones: false,
   mph: false,
+  gameMph: false,
   clockShift: 0,
   route: null,
   routeNext: 0,
   routeStops: [],
+  routeStopNodes: [],
+  routeEnd: null,
   offeredLines: null,
   weather: null,
   gameShown: true,
@@ -392,6 +549,9 @@ export const useLive = create<LiveState>()(() => ({
   nearby: null,
   spectrum: [],
   cursorByHost: false,
+  watched: true,
+  strain: false,
+  resting: false,
 }))
 
 /** Plain browser previews have no game to report the screen: `?layout=scania-2025` stands in for it. */
@@ -411,16 +571,16 @@ function previewLayout(): ScreenLayoutId | null {
 }
 
 /**
- * Feeds host messages into the stores, and tells the host whether WestPlay is open on the truck's screen
+ * Feeds host messages into the stores, and tells the host whether TruckPlay is open on the truck's screen
  * (as the page connects, and whenever it opens or closes). Returns the unsubscribe function; call once at
  * startup. The power sequence follows the truck's electrics (and only changes when they change).
  */
 export function connectHost(now: () => number = () => performance.now()): () => void {
   const stopMessages = subscribeHostMessages(receiveHostMessage(now))
-  const report = () => postToHost({ type: 'westplay', open: !useCabin.getState().truckScreen })
+  const report = () => postToHost({ type: 'truckplay', open: !useCabin.getState().truckScreen })
   report()
   // The screen's brightness, for the host to scale the frame's light by: as the page connects, and as it changes.
-  const reportBrightness = () => postToHost({ type: 'brightness', level: useCabin.getState().brightness })
+  const reportBrightness = () => postToHost({ type: 'brightness', level: dimmed(useCabin.getState().brightness) })
   reportBrightness()
   const stopReports = useCabin.subscribe((state, previous) => {
     if (state.truckScreen !== previous.truckScreen) report()
@@ -437,6 +597,12 @@ export function connectHost(now: () => number = () => performance.now()): () => 
     stopReports()
     stopSelections()
   }
+}
+
+/** Where the host's `assistant` messages go (assistant/assistant.ts, which needs this store: told, not imported). */
+let assistantHears: (id: number, event: AssistantEvent, text?: string | null) => void = () => undefined
+export function onAssistant(hears: typeof assistantHears): void {
+  assistantHears = hears
 }
 
 function receiveHostMessage(now: () => number): (message: HostMessage) => void {
@@ -460,6 +626,28 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
       case 'job':
         useLive.setState({ job: message.data.active ? message.data : null })
         break
+      case 'vehicle':
+        receiveVehicle(message.data, message.game ?? null)
+        break
+      case 'happened': {
+        const { job, telemetry } = useLive.getState()
+        receiveHappened(message, job, telemetry?.gameTime ?? 0)
+        break
+      }
+      case 'watched':
+        useLive.setState({ watched: message.on })
+        setSeen(message.on)
+        break
+      case 'using':
+        useRest.setState({ using: message.on })
+        stir()
+        break
+      case 'gameRate':
+        receiveGameRate(message.rate)
+        break
+      case 'strain':
+        useLive.setState({ strain: message.on })
+        break
       case 'garages':
         useLive.setState({ ownedGarages: message.owned, headquarters: message.headquarters })
         break
@@ -480,6 +668,9 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
       case 'followed':
         receiveFollowed(message.id, message.follows, message.answer)
         break
+      case 'near':
+        receiveNear(message.id, message.node, message.x, message.z)
+        break
       case 'detours':
         receiveDetours(message.id, message.seconds)
         break
@@ -499,7 +690,8 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
         useLive.setState({ timeZones: message.on })
         break
       case 'units':
-        if (message.mph !== null) useLive.setState({ mph: message.mph })
+        if (message.mph !== null)
+          useLive.setState({ gameMph: message.mph, mph: inMiles(useCabin.getState().units, message.mph) })
         break
       case 'route':
         useLive.setState({
@@ -517,10 +709,17 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
                 },
           routeNext: 0,
           routeStops: [],
+          routeStopNodes: [],
+          routeEnd: null,
         })
         break
       case 'routeStops':
-        if (useLive.getState().route?.id === message.id) useLive.setState({ routeStops: message.stops })
+        if (useLive.getState().route?.id === message.id)
+          useLive.setState({
+            routeStops: message.stops,
+            routeStopNodes: message.nodes ?? [],
+            routeEnd: message.end ?? null,
+          })
         break
       case 'routePaths': {
         const route = useLive.getState().route
@@ -538,25 +737,48 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
       case 'routeNext':
         useLive.setState({ routeNext: message.next })
         break
+      case 'assistant':
+        assistantHears(message.id, message.event, message.text)
+        break
       case 'weather':
         useLive.setState({ weather: message.weather })
         break
       case 'screen':
         // A layout this UI doesn't know yet (newer plugin) is treated like a screen without a profile.
         useLive.setState({ screenLayout: isScreenLayoutId(message.layout) ? message.layout : null })
+        if (message.layout !== null && message.layout !== 'tablet') {
+          useCabin.getState().powerEvent({ type: 'ownScreen', at: now() })
+        }
         break
       case 'settings': {
         const cabin = useCabin.getState()
         cabin.setOemMode(message.truckStrip === 'off' ? 'off' : 'auto')
         if (message.wallpaper) useCabin.setState({ wallpaperId: message.wallpaper })
-        // Chosen here before WestPlay kept it with its settings: kept now.
+        // Chosen here before TruckPlay kept it with its settings: kept now.
         else if (cabin.wallpaperId !== DEFAULT_WALLPAPER_ID) postToHost({ type: 'wallpaper', id: cabin.wallpaperId })
+        setVolumeStep(message.volumeStep)
         useCabin.setState({
           equalizer: toEqualizer(message.equalizer),
           equalizerCustom: message.equalizerCustom === true,
-          mapBuildings: message.buildings !== false,
+          light: message.light === true,
+          roomy: message.roomy === true,
+          strongGraphics: message.strongGraphics === true,
+          zoom: toStep(ZOOMS, message.zoom),
+          cursorSize: toStep(CURSOR_SIZES, message.cursorSize),
+          mapSharpness: typeof message.mapSharpness === 'number' ? message.mapSharpness : null,
+          fps: typeof message.fps === 'number' ? message.fps : null,
+          rest: message.rest !== false,
+          cluster: message.cluster !== false,
+          clusterView: message.clusterView ?? 'map',
+          clusterTheme: message.clusterTheme ?? 'truckplay',
+          clusterColor: message.clusterColor ?? 'auto',
+          clusterNotices: message.clusterNotices !== false,
+          clusterBlind: message.clusterBlind !== false,
+          units: message.units ?? 'auto',
+          mapBuildings: message.buildings !== false && message.light !== true,
           mapRoads: message.roads !== false,
         })
+        useLive.setState(({ gameMph }) => ({ mph: inMiles(message.units ?? 'auto', gameMph) }))
         useLive.setState({ chosenLanguage: typeof message.language === 'string' ? message.language : null })
         setIcons({
           iconSet: message.iconSet ?? null,
@@ -571,9 +793,11 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
         useLive.setState({ cursorByHost: message.host })
         break
       case 'customize':
-        useLooks.setState({ custom: { wallpapers: message.wallpapers, iconSets: message.iconSets } })
+        useLooks.setState({
+          custom: { wallpapers: message.wallpapers, iconSets: message.iconSets, appIcons: message.appIcons },
+        })
         break
-      case 'westplay':
+      case 'truckplay':
         useCabin.getState().setTruckScreen(!message.open)
         break
       case 'youtube':
@@ -649,6 +873,18 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
       case 'playerPlayback':
         receivePlayerPlayback(message.playback)
         break
+      case 'radioStations':
+        receiveStations(message.ets2, message.ats)
+        break
+      case 'radioFound':
+        receiveFound(message.id, message.stations)
+        break
+      case 'radioPlayback':
+        receiveRadioPlayback(message.playback)
+        break
+      case 'radioTitle':
+        receiveTitle(message.title)
+        break
       case 'safariTab':
         receiveSafariTab(message.tab, message.state)
         break
@@ -672,6 +908,33 @@ function receiveHostMessage(now: () => number): (message: HostMessage) => void {
         break
       case 'safariPlaying':
         receiveSafariPlaying(message.playing)
+        break
+      case 'webAppTab':
+        webApps.receiveTab(message.tab, message.state)
+        break
+      case 'webAppOpened':
+        webApps.receiveOpened(message.tab, message.opener)
+        break
+      case 'webAppClosed':
+        webApps.receiveClosed(message.tab)
+        break
+      case 'webAppLetGo':
+        webApps.receiveLetGo(message.tab)
+        break
+      case 'webAppDialog':
+        webApps.receiveDialog(message.tab, message.dialog)
+        break
+      case 'webAppPicture':
+        webApps.receivePicture(message.tab, message.version)
+        break
+      case 'webAppNoDownload':
+        notify('This app can’t download files here')
+        break
+      case 'webAppPlaying':
+        webApps.receivePlaying(message.playing)
+        break
+      case 'webAppAccounts':
+        webApps.receiveAccounts(message.signedIn, message.signingIn)
         break
       case 'youtubeMusic':
         receiveYouTubeMusicState(message)

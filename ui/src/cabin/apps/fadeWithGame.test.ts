@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fadeOutAndPause, playAndFadeIn } from './fade'
+import { fadeOutAndPause, fading, playAndFadeIn } from './fade'
 import type { MusicPlayer } from './musicWithGame'
 
 /** A player at `volume`, playing or not, recording what it was sent; `start()` as it plays again. */
@@ -141,5 +141,19 @@ describe('the music with the game', () => {
     playAndFadeIn(music)
     expect(state.resumes).toBe(1)
     expect(state.sent).toEqual([])
+  })
+
+  it('says its volumes are a fade’s while it runs and a moment after, so none is taken as the player’s own', () => {
+    const { it: music } = player(0.8)
+    expect(fading(music.name)).toBe(false)
+    fadeOutAndPause(music)
+    vi.advanceTimersByTime(250)
+    expect(fading(music.name)).toBe(true)
+    // Back before it ended: up from where it got to, to the volume chosen.
+    playAndFadeIn(music)
+    vi.advanceTimersByTime(400)
+    expect(fading(music.name)).toBe(true)
+    vi.advanceTimersByTime(2000)
+    expect(fading(music.name)).toBe(false)
   })
 })

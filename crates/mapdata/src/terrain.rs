@@ -2,7 +2,7 @@
 //! bezier patches). It's a grid of quads, each painted with one of a few materials, and water (sea,
 //! lakes, rivers) is ground painted with a water material, so this is where the map finds water.
 
-use std::collections::HashMap;
+use crate::fast::HashMap;
 
 use crate::geometry::Frame;
 use crate::reader::{OutOfBounds, Reader};
@@ -227,7 +227,7 @@ pub fn region_outlines(rows: u16, cols: u16, inside: impl Fn(u16, u16) -> bool) 
             }
         }
     }
-    let mut starting: HashMap<Corner, Vec<usize>> = HashMap::new();
+    let mut starting: HashMap<Corner, Vec<usize>> = HashMap::default();
     for (index, &(from, _)) in edges.iter().enumerate() {
         starting.entry(from).or_default().push(index);
     }

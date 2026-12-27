@@ -1,6 +1,6 @@
-//! What WestPlay takes from the player's game files, watched while it runs: from the newest save of the
-//! profile the game has selected (or the save it last wrote: `westplay_mapdata::save`), the garages they own; from that save's profile, the mods they play
-//! with (a map WestPlay doesn't allow) and its time zones option (the profile's `config.cfg`); from the
+//! What TruckPlay takes from the player's game files, watched while it runs: from the newest save of the
+//! profile the game has selected (or the save it last wrote: `truckplay_mapdata::save`), the garages they own; from that save's profile, the mods they play
+//! with (a map TruckPlay doesn't allow) and its time zones option (the profile's `config.cfg`); from the
 //! game's config, its language. The game saves often (autosaves as the player drives), so a garage bought
 //! shows as theirs on the map soon after. Read off the host's own thread (decrypting and reading a save
 //! takes a moment), and only when a newer save appears or the profile's options are saved. For a truck whose
@@ -13,12 +13,12 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime};
 
-use westplay_mapdata::locale;
-use westplay_mapdata::save::{self, Garages};
-use westplay_setup::game::Kind;
-use westplay_setup::profiles::{self, find_mod, is_hvt_map};
-use westplay_setup::{game, places};
-use westplay_shared::{BridgeMapping, TruckInfo};
+use truckplay_mapdata::locale;
+use truckplay_mapdata::save::{self, Garages};
+use truckplay_setup::game::Kind;
+use truckplay_setup::profiles::{self, find_mod, is_hvt_map};
+use truckplay_setup::{game, places};
+use truckplay_shared::{BridgeMapping, TruckInfo};
 
 use crate::fitted::{self, SavedTruck};
 use crate::speakers::{self, Speaker};
@@ -30,7 +30,7 @@ const CHECK_EVERY: Duration = Duration::from_secs(10);
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Player {
     pub garages: Garages,
-    /// The player's profile plays on a map by HVT (Heavy Vehicles Turkey), which WestPlay doesn't allow.
+    /// The player's profile plays on a map by HVT (Heavy Vehicles Turkey), which TruckPlay doesn't allow.
     pub hvt_map: bool,
     /// The game's language (`tr_tr`…), from its config.
     pub language: Option<String>,
@@ -67,7 +67,7 @@ impl PlayerWatch {
         let (sender, updates) = mpsc::channel();
         let (speakers_sender, speakers) = mpsc::channel();
         let (trucks, truck_updates) = mpsc::channel::<TruckInfo>();
-        let _ = std::thread::Builder::new().name("westplay-player".into()).spawn(move || {
+        let _ = std::thread::Builder::new().name("truckplay-player".into()).spawn(move || {
             // The game's Documents folder, and for the mods a profile plays its Workshop folder and version (if
             // it's found): looked for again as the game played changes.
             let mut kind = Kind::Ets2;
@@ -203,7 +203,7 @@ fn part_speakers(
     }
 }
 
-fn read_units(path: &Path) -> Result<Vec<westplay_mapdata::sii::Unit>, String> {
+fn read_units(path: &Path) -> Result<Vec<truckplay_mapdata::sii::Unit>, String> {
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
     save::read(&data).map_err(|e| e.to_string())
 }

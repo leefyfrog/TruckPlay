@@ -12,6 +12,13 @@ import type { MusicPlayer } from './musicWithGame'
 /** A volume step (owner 2026-10-21: 5%). */
 export const VOLUME_STEP = 0.05
 
+let step = VOLUME_STEP
+
+/** The volume step the player chose (the companion's Controls), percent. */
+export function setVolumeStep(percent: number | undefined): void {
+  step = [1, 2, 5, 10].includes(percent ?? 0) ? percent! / 100 : VOLUME_STEP
+}
+
 /** A brightness step: a sixteenth of the slider, as a Mac's brightness keys step it (16 presses end to end). */
 export const BRIGHTNESS_STEP = 1 / 16
 
@@ -46,8 +53,8 @@ export function keybinds(players: readonly MusicPlayer[]): {
         else player.resumeHere()
         return null
       }
-      // The screen's brightness is the cab's, not a player's (CabinApp.tsx).
-      if (action === 'brightnessDown' || action === 'brightnessUp') return null
+      // The screen's brightness and the assistant are the cab's, not a player's (CabinApp.tsx).
+      if (action === 'brightnessDown' || action === 'brightnessUp' || action === 'assistant' || action === 'clusterView') return null
       if (action === 'nextTrack' || action === 'previousTrack') {
         player.skip(action === 'nextTrack' ? 1 : -1)
         return null
@@ -55,7 +62,7 @@ export function keybinds(players: readonly MusicPlayer[]): {
       const volume = player.volume()
       if (volume === null) return null
       stopFade(player.name)
-      const next = stepped(volume, action === 'volumeUp' ? 1 : -1)
+      const next = stepped(volume, action === 'volumeUp' ? 1 : -1, step)
       player.setVolume(next)
       return { volume: next }
     },

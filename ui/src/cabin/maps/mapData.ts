@@ -8,7 +8,7 @@ import { loadSeaTiles, seaTilesUrl } from './seaTiles'
  * profile they play: crates/host maps.rs): vector tiles, and a small manifest with their zooms and bounds,
  * where the map starts, and the place names.
  *
- * In WestPlay the host names the map's folder (`map` messages), served at `https://westplay.maps/`; it names
+ * In TruckPlay the host names the map's folder (`map` messages), served at `https://westplay.maps/`; it names
  * another when the player plays another profile (another map, other map mods), and none until a map is built.
  * A plain browser (development) has the map exported into public/dev-map/ (git-ignored, never shipped).
  */
@@ -57,10 +57,10 @@ export interface MapData {
   /** Where the player can be routed (places.ts): the file's address, `null` without one. */
   places: string | null
   /** Which country each part of the map is in, and their time zones (state/timeZone.ts): the file's address,
-   * `null` without one (a map built before WestPlay read them). */
+   * `null` without one (a map built before TruckPlay read them). */
   countries: string | null
   /** The game's map scale between cities (its world this much smaller than the distances its GPS gives): the
-   * map's own (ETS2's 19, ATS's 20), ETS2's for a map built before WestPlay read it. */
+   * map's own (ETS2's 19, ATS's 20), ETS2's for a map built before TruckPlay read it. */
   scale: number
 }
 
@@ -83,18 +83,24 @@ export function cameraBounds(data: Pick<MapData, 'bounds' | 'world'>): [[number,
   ]
 }
 
-/** ETS2's map scale between cities: a map's before WestPlay read its own. */
+/** ETS2's map scale between cities: a map's before TruckPlay read its own. */
 const ETS2_SCALE = 19
 
 /** Where the map is: its folder's address (absolute: MapLibre fetches tiles from its worker), and which
  * build of it (a map built again keeps its folder); `null`: no map, `undefined`: not known yet (the host
  * hasn't said). */
-const useMapFolder = create<{ base: string | null | undefined; built: number | null }>()(() => ({
+const useMapFolder = create<{
+  base: string | null | undefined
+  built: number | null
+  /** How many times it's been read again, having failed to read (`readAgain`). */
+  tries: number
+}>()(() => ({
   base: firstBase(),
   built: null,
+  tries: 0,
 }))
 
-/** In WestPlay, not known until the host says; in a browser, the development map; elsewhere (tests), none. */
+/** In TruckPlay, not known until the host says; in a browser, the development map; elsewhere (tests), none. */
 function firstBase(): string | null | undefined {
   if (typeof window === 'undefined') return null
   return isInHost() ? undefined : `${location.origin}${DEV_MAP}`
@@ -102,15 +108,35 @@ function firstBase(): string | null | undefined {
 
 /** The host names the map's folder in its maps, and when it was built (`null`: none). */
 export function receiveMapFolder(folder: string | null, built: number | null): void {
-  useMapFolder.setState({ base: folder ? `${MAPS}/${encodeURIComponent(folder)}` : null, built })
+  useMapFolder.setState({ base: folder ? `${MAPS}/${encodeURIComponent(folder)}` : null, built, tries: 0 })
 }
 
 /** The onboarding's demo names the map's address itself (served by the companion, not the host). */
 export function showMapAt(base: string | null, built: number | null): void {
-  useMapFolder.setState({ base, built })
+  useMapFolder.setState({ base, built, tries: 0 })
 }
 
 const loading = new Map<string, Promise<MapData | null>>()
+
+/** A map that couldn't be read is read again after this long, then twice as long each time, up to the longest. */
+const AGAIN_AFTER_MS = 2000
+const AGAIN_LONGEST_MS = 60_000
+
+/** The map at `base` couldn't be read (being written just then, its drive busy): read again in a while, if it's still
+ * the one to show. Kept as failed, it stayed missing until it was prepared again. */
+function readAgain(base: string, built: number | null, key: string): void {
+  // The development map, in a plain browser: there or not.
+  if (base.endsWith(DEV_MAP)) return
+  const { tries } = useMapFolder.getState()
+  setTimeout(
+    () => {
+      loading.delete(key)
+      const now = useMapFolder.getState()
+      if (now.base === base && now.built === built) useMapFolder.setState({ tries: tries + 1 })
+    },
+    Math.min(AGAIN_LONGEST_MS, AGAIN_AFTER_MS * 2 ** Math.min(tries, 10)),
+  )
+}
 
 /** The map at `base`, each build of it loaded once. */
 function load(base: string, built: number | null): Promise<MapData | null> {
@@ -154,6 +180,10 @@ function load(base: string, built: number | null): Promise<MapData | null> {
         }
       })
       .catch(() => null)
+      .then((data) => {
+        if (!data) readAgain(base, built, key)
+        return data
+      })
     loading.set(key, map)
   }
   return map
@@ -182,6 +212,7 @@ void loadMapData()
 export function useMapData(): MapData | null | undefined {
   const base = useMapFolder((state) => state.base)
   const built = useMapFolder((state) => state.built)
+  const tries = useMapFolder((state) => state.tries)
   const key = `${base}#${built ?? ''}`
   const [loaded, setLoaded] = useState<{ key: string; data: MapData | null } | null>(null)
   useEffect(() => {
@@ -191,7 +222,7 @@ export function useMapData(): MapData | null | undefined {
     return () => {
       current = false
     }
-  }, [base, built, key])
+  }, [base, built, key, tries])
   if (base === null || base === undefined) return base
   return loaded?.key === key ? loaded.data : undefined
 }

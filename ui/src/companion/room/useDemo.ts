@@ -10,17 +10,23 @@ export interface Rect {
   height: number
 }
 
+/** How long the window is away before the TruckPlay in it is let go of, ms: not each time the player looks elsewhere. */
+const UNLOAD_AFTER_MS = 20_000
+
 /** Whether the companion's window is in front now: not minimised, and the one Windows has in front. */
 async function inFront(): Promise<boolean> {
   return document.visibilityState === 'visible' && windowInFront()
 }
 
-/** The live WestPlay in the screen (cabin.html in demo mode, cabin/demo.ts): commands to it, its icons'
+/** The live TruckPlay in the screen (cabin.html in demo mode, cabin/demo.ts): commands to it, its icons'
  * places from it. While the window isn't in front, the room and the demo in it hold still (`away`: what never
- * ends paused, nothing drawn), and go on as it comes back. */
-export function useDemo(): {
+ * ends paused, nothing drawn), and go on as it comes back. Away for a while (`mayUnload`: not in the middle of the
+ * tutorial or the onboarding), it's let go of whole: a second TruckPlay, its map with it, in memory all through a drive. */
+export function useDemo(mayUnload = false): {
   frame: RefObject<HTMLIFrameElement | null>
   ready: boolean
+  /** Let go of until the window is in front again. */
+  unloaded: boolean
   /** Where it is now (`home`, `dashboard`, `app:music`), as it last said. */
   route: string
   send(command: DemoCommand): void
@@ -29,6 +35,8 @@ export function useDemo(): {
   const frame = useRef<HTMLIFrameElement>(null)
   const [ready, setReady] = useState(false)
   const [route, setRoute] = useState('home')
+  const [away, setAway] = useState(false)
+  const [unloaded, setUnloaded] = useState(false)
   const waiting = useRef(new Map<number, (rect: Rect | null) => void>())
   const nextId = useRef(1)
 
@@ -63,6 +71,7 @@ export function useDemo(): {
         if (!active || away === held) return
         held = away
         document.documentElement.toggleAttribute('data-away', away)
+        setAway(away)
         send({ type: 'away', away })
         call('room_held', { held: away }).catch((error: unknown) => console.error('Not logged', error))
       }, console.error)
@@ -81,6 +90,20 @@ export function useDemo(): {
       document.documentElement.removeAttribute('data-away')
     }
   }, [send, ready])
+
+  useEffect(() => {
+    if (!away) {
+      setUnloaded(false)
+      return
+    }
+    if (!mayUnload) return
+    const timer = window.setTimeout(() => {
+      setReady(false)
+      setUnloaded(true)
+    }, UNLOAD_AFTER_MS)
+    return () => window.clearTimeout(timer)
+  }, [away, mayUnload])
+
   const locate = useCallback(
     (target: string) =>
       new Promise<Rect | null>((resolve) => {
@@ -93,5 +116,5 @@ export function useDemo(): {
       }),
     [send],
   )
-  return { frame, ready, route, send, locate }
+  return { frame, ready, unloaded, route, send, locate }
 }

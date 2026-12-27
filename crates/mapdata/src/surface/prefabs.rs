@@ -1,6 +1,7 @@
 //! A prefab's surfaces in its own space: sorted once per model, drawn once per the way it's joined on the map.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use crate::fast::HashMap;
 use std::sync::Arc;
 
 use crate::files::GameFiles;
@@ -220,7 +221,7 @@ pub struct CornerModels {
 
 impl CornerModels {
     pub fn load(files: &GameFiles) -> Self {
-        let mut paths = HashMap::new();
+        let mut paths = HashMap::default();
         for unit in crate::sii::read_family_or_note(files, "/def/world", "prefab_corner") {
             let Some(token) = unit.name.strip_prefix("corner.").and_then(string_to_token) else { continue };
             if let (Some(model), Some(prefab)) = (unit.get("model_desc"), unit.get("prefab_desc")) {
@@ -676,7 +677,104 @@ impl Sorted {
     }
 }
 
-/// The area nearer `own` than `rest` over `rings`' box, traced at [`CLASS_LATTICE`].
+/// The bigger road's own band round its lanes' middles, m: a lane's half width and a little, whatever crosses it.
+const OWN_BAND: f32 = 2.75;
+/// And what lies between two of its lanes up to twice this further apart is its too (its middle, a median), m.
+const OWN_BETWEEN: f32 = 6.0;
+
+/// How much `own`'s the lattice's spots are (positive: they are), by its lanes alone: within [`OWN_BAND`] of them, or
+/// between them (that band widened by [`OWN_BETWEEN`] and narrowed again, which closes the gaps between its lanes and
+/// leaves its outer edges where they were).
+fn own_ground(near_own: &[f32], w: usize, h: usize) -> Vec<f32> {
+    let steps = (OWN_BETWEEN / CLASS_LATTICE).round() as usize;
+    // The farthest within a circle round each spot, a row of the circle at a time: each row reaches as far either way
+    // as the circle is wide there.
+    let mut farthest = vec![0.0f32; w * h];
+    let mut row = vec![0.0f32; w];
+    let mut scratch = Windows::default();
+    for down in 0..=steps {
+        let reach = (0..=steps).rev().find(|i| ((i * i + down * down) as f32).sqrt() * CLASS_LATTICE <= OWN_BETWEEN);
+        let Some(reach) = reach else { continue };
+        for y in 0..h {
+            scratch.most_within(&near_own[y * w..(y + 1) * w], reach, &mut row);
+            let above = y.checked_sub(down);
+            let below = (down > 0 && y + down < h).then_some(y + down);
+            for to in above.into_iter().chain(below) {
+                for (far, &here) in farthest[to * w..(to + 1) * w].iter_mut().zip(&row) {
+                    *far = if here > *far { here } else { *far };
+                }
+            }
+        }
+    }
+    near_own
+        .iter()
+        .zip(&farthest)
+        .map(|(&near, &farthest)| {
+            // Further than the widened band can reach: never its.
+            if near > OWN_BAND + OWN_BETWEEN { -1.0 } else { (OWN_BAND + OWN_BETWEEN - farthest).max(OWN_BAND - near) }
+        })
+        .collect()
+}
+
+/// The most in a window sliding along a row, each value looked at three times however wide the window is (van Herk).
+#[derive(Default)]
+struct Windows {
+    ahead: Vec<f32>,
+    back: Vec<f32>,
+}
+
+impl Windows {
+    /// For each of `values`, the most of those within `reach` of it either way (0 at the least), in `most`.
+    fn most_within(&mut self, values: &[f32], reach: usize, most: &mut [f32]) {
+        let (n, wide) = (values.len(), 2 * reach + 1);
+        // Padded by the reach either end, in runs of a window's width: the most so far from each run's start, and
+        // from its end. A window spans at most two runs.
+        let long = (n + 2 * reach).next_multiple_of(wide);
+        let value = |i: usize| i.checked_sub(reach).and_then(|i| values.get(i)).copied().unwrap_or(0.0);
+        self.ahead.clear();
+        self.back.clear();
+        self.back.resize(long, 0.0);
+        let mut so_far = 0.0f32;
+        for i in 0..long {
+            so_far = if i % wide == 0 { value(i) } else { so_far.max(value(i)) };
+            self.ahead.push(so_far);
+        }
+        for i in (0..long).rev() {
+            so_far = if i % wide == wide - 1 { value(i) } else { so_far.max(value(i)) };
+            self.back[i] = so_far;
+        }
+        for (i, most) in most.iter_mut().enumerate().take(n) {
+            *most = self.back[i].max(self.ahead[i + wide - 1]);
+        }
+    }
+}
+
+/// How far each spot of a lattice (`w` by `h`, [`CLASS_LATTICE`] apart from `from`) is from the nearest of `points`
+/// (infinitely, with none): a row at a time, every spot of it against a point at once, as the processor does several.
+fn nearest_on_lattice(points: &[[f32; 2]], from: [f32; 2], w: usize, h: usize) -> Vec<f32> {
+    let xs: Vec<f32> = (0..w).map(|i| from[0] + i as f32 * CLASS_LATTICE).collect();
+    let mut near = vec![f32::INFINITY; w * h];
+    for (j, row) in near.chunks_exact_mut(w).enumerate() {
+        let z = from[1] + j as f32 * CLASS_LATTICE;
+        for p in points {
+            let dz = p[1] - z;
+            let dz2 = dz * dz;
+            for (near, x) in row.iter_mut().zip(&xs) {
+                let dx = p[0] - x;
+                let d = dx * dx + dz2;
+                *near = if d < *near { d } else { *near };
+            }
+        }
+        for near in row {
+            *near = near.sqrt();
+        }
+    }
+    near
+}
+
+/// The area nearer `own` than `rest` over `rings`' box, and the ground that's `own`'s whatever runs across it
+/// ([`own_ground`]: a smaller road crossing a bigger one left chips of its white across the bigger one's grey), traced at
+/// [`CLASS_LATTICE`].
 fn nearer_than(rings: &[Ring], own: &[[f32; 2]], rest: &[[f32; 2]]) -> Vec<Ring> {
     let grid = OWN_GRID as f32;
     let spots = rings.iter().flatten();
@@ -687,14 +785,13 @@ fn nearer_than(rings: &[Ring], own: &[[f32; 2]], rest: &[[f32; 2]]) -> Vec<Ring>
     }
     let (x0, z0) = (x0 - 2.0 * CLASS_LATTICE, z0 - 2.0 * CLASS_LATTICE);
     let (w, h) = (((x1 - x0) / CLASS_LATTICE).ceil() as usize + 3, ((z1 - z0) / CLASS_LATTICE).ceil() as usize + 3);
-    let nearest = |list: &[[f32; 2]], x: f32, z: f32| {
-        list.iter().map(|p| (p[0] - x).hypot(p[1] - z)).fold(f32::INFINITY, f32::min)
-    };
+    let near_own = nearest_on_lattice(own, [x0, z0], w, h);
+    let near_rest = nearest_on_lattice(rest, [x0, z0], w, h);
+    let its = own_ground(&near_own, w, h);
     let mut field = vec![-1.0f32; w * h];
     for j in 1..h - 1 {
-        for i in 1..w - 1 {
-            let (x, z) = (x0 + i as f32 * CLASS_LATTICE, z0 + j as f32 * CLASS_LATTICE);
-            field[j * w + i] = nearest(rest, x, z) - nearest(own, x, z);
+        for at in j * w + 1..(j + 1) * w - 1 {
+            field[at] = (near_rest[at] - near_own[at]).max(its[at]);
         }
     }
     sea::trace(&field, w, h, 0.0)
@@ -744,7 +841,7 @@ fn connected(faces: &[Triangle]) -> Vec<Vec<Triangle>> {
         }
         i
     }
-    let mut seen: HashMap<(i32, i32, i32), usize> = HashMap::new();
+    let mut seen: HashMap<(i32, i32, i32), usize> = HashMap::default();
     for (i, t) in faces.iter().enumerate() {
         for v in t {
             if let Some(&other) = seen.get(&key(v)) {
@@ -755,7 +852,7 @@ fn connected(faces: &[Triangle]) -> Vec<Vec<Triangle>> {
             }
         }
     }
-    let mut groups: HashMap<usize, Vec<Triangle>> = HashMap::new();
+    let mut groups: HashMap<usize, Vec<Triangle>> = HashMap::default();
     for (i, t) in faces.iter().enumerate() {
         groups.entry(root(&mut parent, i)).or_default().push(*t);
     }
@@ -815,6 +912,86 @@ mod tests {
                 lane([30.0, 60.0], [0.0, 100.0], vec![]),
             ],
         }
+    }
+
+    /// A dual carriageway east to west (lanes 3.5 m apart, 9 m between its two ways) and a small road across it: the big
+    /// one's its whole width where they cross, its median too, and the small one's beside it is still its own.
+    #[test]
+    fn a_smaller_road_takes_nothing_of_the_bigger_ones_middle() {
+        let line = |from: [f32; 2], to: [f32; 2]| -> Vec<[f32; 2]> {
+            (0..=60).map(|i| i as f32 / 60.0).map(|t| [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t]).collect()
+        };
+        let big: Vec<[f32; 2]> =
+            [-8.0, -4.5, 4.5, 8.0].iter().flat_map(|&z| line([-40.0, z], [40.0, z])).collect();
+        let small: Vec<[f32; 2]> = [-1.75, 1.75].iter().flat_map(|&x| line([x, -40.0], [x, 40.0])).collect();
+        let whole = vec![[-40.0, -40.0], [40.0, -40.0], [40.0, 40.0], [-40.0, 40.0]].iter().map(|p| own_spot(p[0], p[1])).collect::<Ring>();
+        let region = nearer_than(&[whole], &big, &small);
+        let its = |x: f32, z: f32| {
+            let spot = own_spot(x, z);
+            let square: Ring = [[-0.1, -0.1], [0.1, -0.1], [0.1, 0.1], [-0.1, 0.1]].iter().map(|d| own_spot(x + d[0], z + d[1])).collect();
+            let met = shapes::intersect(&[square], &region);
+            let _ = spot;
+            !met.is_empty()
+        };
+        for z in [-9.0, -8.0, -6.0, -4.5, -2.0, 0.0, 2.0, 4.5, 8.0, 9.0] {
+            assert!(its(1.75, z), "the middle at {z}");
+        }
+        for z in [-30.0, -14.0, 14.0, 30.0] {
+            assert!(!its(1.75, z), "the small road at {z}");
+        }
+    }
+
+    /// The lattice's distances and what's the bigger road's own, as worked out spot by spot and point by point.
+    #[test]
+    fn a_lattice_worked_out_by_rows_is_as_by_spots() {
+        let mut state = 7u32;
+        let mut some = |most: f32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) as f32 / (1u32 << 24) as f32 * most
+        };
+        for (w, h, count) in [(40, 31, 25), (3, 3, 1), (90, 7, 60), (5, 80, 0)] {
+            let points: Vec<[f32; 2]> = (0..count).map(|_| [some(60.0) - 5.0, some(50.0) - 5.0]).collect();
+            let near = nearest_on_lattice(&points, [-3.0, 2.0], w, h);
+            for (at, &near) in near.iter().enumerate() {
+                let (x, z) = (-3.0 + (at % w) as f32 * CLASS_LATTICE, 2.0 + (at / w) as f32 * CLASS_LATTICE);
+                let plainly = points.iter().map(|p| (p[0] - x).hypot(p[1] - z)).fold(f32::INFINITY, f32::min);
+                assert!(near == plainly || (near - plainly).abs() < 1e-3, "{near} and {plainly} at {x}, {z}");
+            }
+            let own = own_ground(&near, w, h);
+            let steps = (OWN_BETWEEN / CLASS_LATTICE).round() as isize;
+            for (at, &own) in own.iter().enumerate() {
+                let (x, y) = ((at % w) as isize, (at / w) as isize);
+                let mut farthest = 0.0f32;
+                for (i, j) in (-steps..=steps).flat_map(|j| (-steps..=steps).map(move |i| (i, j))) {
+                    let within = ((i * i + j * j) as f32).sqrt() * CLASS_LATTICE <= OWN_BETWEEN;
+                    let (i, j) = (x + i, y + j);
+                    if within && (0..w as isize).contains(&i) && (0..h as isize).contains(&j) {
+                        farthest = farthest.max(near[j as usize * w + i as usize]);
+                    }
+                }
+                let plainly = if near[at] > OWN_BAND + OWN_BETWEEN {
+                    -1.0
+                } else {
+                    (OWN_BAND + OWN_BETWEEN - farthest).max(OWN_BAND - near[at])
+                };
+                assert_eq!(own, plainly, "{w} by {h} at {x}, {y}");
+            }
+        }
+    }
+
+    /// Printed: how long parting a big junction's ground between its roads takes.
+    #[test]
+    #[ignore = "a measurement"]
+    fn how_long_parting_a_junction_takes() {
+        let line = |x: f32, along: bool| (0..100).map(move |i| if along { [x, i as f32] } else { [i as f32, x] });
+        let big: Vec<[f32; 2]> = [40.0, 44.0, 52.0, 56.0].into_iter().flat_map(|x| line(x, true)).collect();
+        let small: Vec<[f32; 2]> = [48.0, 52.0].into_iter().flat_map(|x| line(x, false)).collect();
+        let whole: Ring = [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]].iter().map(|p| own_spot(p[0], p[1])).collect();
+        let started = std::time::Instant::now();
+        for _ in 0..10 {
+            assert!(!nearer_than(&[whole.clone()], &big, &small).is_empty());
+        }
+        println!("a junction: {:?}", started.elapsed() / 10);
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! The player's map, built for the Maps app from their own game: the map a profile plays (`europe`, or a
-//! standalone map mod's), from the game, its DLCs and the profile's map mods, into WestPlay's data folder. One
+//! standalone map mod's), from the game, its DLCs and the profile's map mods, into TruckPlay's data folder. One
 //! map for each combination (a vanilla profile and a ProMods one each have theirs), each built again only
 //! when what it's built from changes: the game's version or DLCs, the map mods (or their files), the
-//! language, or how WestPlay builds maps.
+//! language, or how TruckPlay builds maps.
 //!
 //! What a map is built from is kept in it (`map.json`'s `source`): the mods by their file names (never their
 //! names as shown: a licence file's can hold the player's key), sizes and times.
@@ -11,25 +11,25 @@
 //! memory (its peak private bytes 5.19 GB for the base map with every DLC, 7.15 GB for ProMods 2.84: map_check,
 //! 2026-11-11), which a PC running the game may not have to spare. A build under way ends when the game starts
 //! (host/maps.rs).
-//! Players run WestPlay first, for its first setup, then the game; a map to build again (the game updated, a
+//! Players run TruckPlay first, for its first setup, then the game; a map to build again (the game updated, a
 //! map mod changed) waits until the game is closed, the cab keeping the map it has meanwhile.
 
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use serde_json::json;
-use westplay_mapdata::archive::Archive;
-use westplay_mapdata::export::{self, ExportError, Options, Progress, Summary};
-use westplay_mapdata::files::{FileError, GameFiles, Mount};
-use westplay_mapdata::world::MapError;
+use truckplay_mapdata::archive::Archive;
+use truckplay_mapdata::export::{self, ExportError, Options, Progress, Summary};
+use truckplay_mapdata::files::{FileError, GameFiles, Mount};
+use truckplay_mapdata::world::MapError;
 
 use crate::game::{self, Game};
 use crate::profiles::{Mod, Profile};
 
-/// How WestPlay builds maps: raise it when a map built before is no longer what it would build now. 2 (1.2):
+/// How TruckPlay builds maps: raise it when a map built before is no longer what it would build now. 2 (1.2):
 /// map mods mounted in the game's order (they had been the wrong way round), ProMods' hidden archives,
 /// nodes two map mods share, filling stations two fuel companies stand by. 3 (after 1.2.0): the road graph
-/// for WestPlay's own routes (route-graph.bin beside the tiles). 4 (after 1.2.0): rest areas marked only by
+/// for TruckPlay's own routes (route-graph.bin beside the tiles). 4 (after 1.2.0): rest areas marked only by
 /// their triggers, made of roads and models rather than a rest area's prefab. 5 (after 1.2.0): which country
 /// each part of the map is in and their time zones (countries.json beside the tiles), for the cab's clock. 6
 /// (after 1.2.0): the countries' squares without a road filled with the nearest's (the page only looks up). 7
@@ -65,7 +65,7 @@ use crate::profiles::{Mod, Profile};
 /// and the maps prepared again with the update. 45: models in the game's older formats (0x14, 0x13, 0x12) read as they
 /// are (crates/mapdata pmg.rs: a map mod's older junctions and buildings drawn, the Oyuncuyusbis map's 702), and the same
 /// map from one build to the next.
-pub const BUILDER_VERSION: u32 = 45;
+pub const BUILDER_VERSION: u32 = 47;
 /// The builders whose change reached only maps that left a mod out (15: mods read that were left out before): a map that
 /// left none out, built by a builder since which there were only these, is as today's, and is kept (a mod's old prefabs
 /// it skipped are drawn once it's built again for another reason). Every other builder builds every map again. (Until
@@ -73,7 +73,7 @@ pub const BUILDER_VERSION: u32 = 45;
 /// changed every map; left at 40, it kept maps built by 41 to 43 that left nothing out through 42, 43 and 44.)
 const LEFT_OUT_ONLY: &[u32] = &[15];
 
-/// The folder of the map `profile` plays, in `maps` (WestPlay's maps folder): one per map and its map mods.
+/// The folder of the map `profile` plays, in `maps` (TruckPlay's maps folder): one per map and its map mods.
 pub fn folder(maps: &Path, profile: &Profile) -> PathBuf {
     let mods: Vec<&str> = profile.map_mods().map(|m| m.package.as_str()).collect();
     maps.join(format!("{}-{:016x}", profile.map, fnv1a(mods.join("\n").as_bytes())))
@@ -88,10 +88,14 @@ pub fn source(game: &Game, profile: &Profile, language: Option<&str>) -> serde_j
             json!({ "package": m.package, "size": size, "modified": modified })
         })
         .collect();
+    // Only the DLCs that say they bring something to the map: a truck, trailer or paint job DLC prepares no map again.
+    // The others are kept beside them, for a map built when every DLC counted ([`same_source`]).
+    let (dlcs, others) = crate::dlc::by_map(game);
     json!({
         "builder": BUILDER_VERSION,
         "game": game.version.map(|version| version.to_string()),
-        "dlcs": game.dlcs,
+        "dlcs": dlcs,
+        "otherDlcs": others,
         "map": profile.map,
         "mods": mods,
         "language": language,
@@ -118,8 +122,20 @@ pub fn needs_building(folder: &Path, source: &serde_json::Value) -> bool {
 /// its release (1.62 of 1.62.3.2). A hotfix of the game (1.62.3.2 to 1.62.3.3) prepares no map again: every player's
 /// maps were prepared again at once, and a mod map's could take most of an hour (owner 2026-11-13: only a release, as
 /// 1.63, prepares them again). The record keeps the whole version, for the log.
+/// The DLCs that don't change the map count for neither (`source`'s `otherDlcs`).
 pub fn same_source(built: &serde_json::Value, source: &serde_json::Value) -> bool {
-    release_only(built) == release_only(source)
+    let others = source["otherDlcs"].as_array().cloned().unwrap_or_default();
+    let compared = |of: &serde_json::Value| {
+        let mut of = release_only(of);
+        if let Some(fields) = of.as_object_mut() {
+            fields.remove("otherDlcs");
+            if let Some(dlcs) = fields.get_mut("dlcs").and_then(|dlcs| dlcs.as_array_mut()) {
+                dlcs.retain(|dlc| !others.contains(dlc));
+            }
+        }
+        of
+    };
+    compared(built) == compared(source)
 }
 
 /// `source` with its game's version cut to the release: its first two numbers.
@@ -211,7 +227,7 @@ pub struct Built {
 }
 
 /// A map mod left out of a profile's map: its files couldn't be read (a damaged archive, or one protected in a
-/// way WestPlay can't read), so the map was built from the rest.
+/// way TruckPlay can't read), so the map was built from the rest.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LeftOut {
     /// As the Mod Manager names it.
@@ -263,7 +279,7 @@ pub fn build(
         dlc_guards: (game.kind == game::Kind::Ats)
             .then(|| std::fs::read(game.dir.join(game.kind.executable())).ok())
             .flatten()
-            .and_then(|exe| westplay_mapdata::dlc::read_guards(&exe)),
+            .and_then(|exe| truckplay_mapdata::dlc::read_guards(&exe)),
         left_out: None,
         water_held: false,
     };
@@ -349,7 +365,12 @@ mod tests {
             files: None,
             categories: vec![],
             author: None,
-            map: MapContent { sectors: sectors.iter().map(|s| (*s).to_owned()).collect(), definitions, hidden: false },
+            map: MapContent {
+                sectors: sectors.iter().map(|s| (*s).to_owned()).collect(),
+                definitions,
+                hidden: false,
+                vehicle: false,
+            },
             problem: None,
         }
     }
@@ -372,7 +393,7 @@ mod tests {
     fn mounts_the_mod_managers_top_over_those_below() {
         // Two mods with the same file; the profile lists them from the Mod Manager's bottom up, as Eren's lists
         // ProMods' Definition Package last and the Mod Manager shows it at the top.
-        let root = std::env::temp_dir().join(format!("westplay-mount-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("truckplay-mount-{}", std::process::id()));
         let with_city = |name: &str| {
             let dir = root.join(name);
             std::fs::create_dir_all(dir.join("def")).unwrap();
@@ -394,7 +415,7 @@ mod tests {
     /// A folder mod's stamp changes when a file deep in it does (its size, then its time).
     #[test]
     fn a_folder_mods_stamp_changes_with_a_file_deep_in_it() {
-        let dir = std::env::temp_dir().join(format!("westplay-stamp-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("truckplay-stamp-{}", std::process::id()));
         let deep = dir.join("map").join("europe");
         std::fs::create_dir_all(&deep).unwrap();
         std::fs::write(deep.join("sec+0000+0000.base"), b"12345").unwrap();
@@ -413,7 +434,7 @@ mod tests {
 
     #[test]
     fn the_mods_left_out_are_the_manifests_or_an_older_maps_file() {
-        let dir = std::env::temp_dir().join(format!("westplay-left-out-read-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("truckplay-left-out-read-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let left = vec![LeftOut { name: "broken".into(), error: "a damaged archive".into() }];
         let write = |name: &str, value: serde_json::Value| std::fs::write(dir.join(name), value.to_string()).unwrap();
@@ -434,7 +455,7 @@ mod tests {
     #[test]
     fn a_mod_that_cant_be_read_is_named_and_left_out() {
         // A good mod, and a "mod" whose archive is damaged.
-        let root = std::env::temp_dir().join(format!("westplay-left-out-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("truckplay-left-out-{}", std::process::id()));
         let good = root.join("good");
         std::fs::create_dir_all(good.join("def")).unwrap();
         std::fs::write(good.join("def").join("city.sii"), b"good").unwrap();
@@ -492,7 +513,7 @@ mod tests {
         assert_eq!(source["mods"].as_array().unwrap().len(), 1);
         assert_eq!(source["game"], "1.61.1.9");
         // A folder with no map, or another's: built.
-        let dir = std::env::temp_dir().join(format!("westplay-map-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("truckplay-map-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert!(needs_building(&dir, &source));
         std::fs::write(dir.join("map.json"), json!({ "source": source }).to_string()).unwrap();
@@ -504,6 +525,14 @@ mod tests {
         let mut updated = source.clone();
         updated["game"] = json!("1.62.0.1");
         assert!(needs_building(&dir, &updated));
+        // A DLC that isn't the map's added, or counted when the map was built (every DLC was): not built again.
+        let mut paint_job = source.clone();
+        paint_job["otherDlcs"] = json!(["dlc_paint"]);
+        assert!(!needs_building(&dir, &paint_job));
+        let mut every = source.clone();
+        every["dlcs"] = json!(["dlc_east", "dlc_paint"]);
+        every.as_object_mut().unwrap().remove("otherDlcs");
+        assert!(same_source(&every, &paint_job));
         // The rest as it was: a DLC added, a mod changed, another language, another builder.
         for (field, value) in
             [("dlcs", json!(["dlc_new"])), ("mods", json!([])), ("language", json!("tr_tr")), ("builder", json!(1))]
@@ -531,7 +560,7 @@ mod tests {
 
         let profile = profile("europe", vec![a_mod("sud", &["europe"], true)]);
         let source = source(&game(), &profile, Some("en_us"));
-        let dir = std::env::temp_dir().join(format!("westplay-map-left-out-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("truckplay-map-left-out-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let built_by = |builder: u32| {
             let mut built = source.clone();

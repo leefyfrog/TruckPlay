@@ -1,14 +1,14 @@
 import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
-import { fileUrl } from '../../shared/customize'
 import { type AppIconRole, appIcon } from '../../shared/icons'
 import { findWallpaper, pickVariant } from '../wallpapers'
 import { type Appearance, resolveAppearance } from './appearance'
 import { animateAppearance } from './launch'
-import { useLooks, useWallpapers } from './looks'
+import { iconUrl, serviceIcon, useLooks, useWallpapers } from './looks'
 import { type OemStripId, resolveOemStrip } from './oem'
-import { type ScreenProfile, screenProfile } from './screen'
+import { pageHeight, type ScreenProfile, screenProfile } from './screen'
 import { useCabin, useLive } from './store'
+import { zoomed } from './zoom'
 import { cabClock } from '../../shared/host'
 import type { ClockStyle } from '../../shared/format'
 import { useText } from './text'
@@ -70,27 +70,33 @@ export function useLookChanges(): void {
 
 /**
  * An app's icon, in the look the icon style asks for (`auto`: the screen's own): the chosen icon set's, or
- * WestPlay's own where the set has none for that look. WestPlay's Calendar shows today's date (calendarIcon.ts).
+ * TruckPlay's own where the set has none for that look. TruckPlay's Calendar shows today's date (calendarIcon.ts).
  */
 export function useAppIcon(role: AppIconRole): string {
   const { appearance } = useLook()
   const look = useLooks((state) => (state.iconStyle === 'auto' ? appearance : state.iconStyle))
   const own = useLooks((state) => {
-    const path = state.custom.iconSets.find((set) => set.name === state.iconSet)?.icons[role]?.[look]
-    return path ? fileUrl(state.base, path) : null
+    const set = state.custom.iconSets.find((each) => each.name === state.iconSet)
+    const path = set?.icons[role]?.[look]
+    return set && path ? iconUrl(state, set, path) : null
   })
+  const service = useLooks((state) => serviceIcon(state, role))
   const live = role === 'calendar' && own === null
   const today = useCalendarDay(live)
   const text = useText()
   const calendar = useCalendarIcon(live, look, text.days[today.weekday], today.date.getDate())
-  return own ?? calendar ?? appIcon(role, look)
+  return own ?? service ?? calendar ?? appIcon(role, look)
 }
 
-/** How WestPlay fits the screen the game draws it on (screen layout + truck model). */
+/** How TruckPlay fits the screen the game draws it on (screen layout + truck model). */
 export function useScreenProfile(): ScreenProfile {
   const layout = useLive((state) => state.screenLayout)
   const truck = useLive((state) => state.truck)
-  return useMemo(() => screenProfile(layout, truck), [layout, truck])
+  const zoom = useCabin((state) => state.zoom)
+  return useMemo(() => {
+    const profile = screenProfile(layout, truck)
+    return zoomed(profile, zoom, pageHeight(layout))
+  }, [layout, truck, zoom])
 }
 
 /** The OEM strip to draw around CarPlay, if any. */

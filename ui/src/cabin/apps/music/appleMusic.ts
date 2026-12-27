@@ -1,6 +1,8 @@
+import { onTick } from '../../state/stir'
 import { useEffect, useMemo, useState } from 'react'
 import { create } from 'zustand'
 import { createAsking } from '../asking'
+import { fading } from '../fade'
 import {
   type AppleMusicAnswers,
   type AppleMusicCommand,
@@ -33,7 +35,7 @@ export type {
 } from '../../../shared/host'
 
 /**
- * The Music app's state: Apple Music, WestPlay's own app in the look of Apple's own (iPadOS 26's Music, its
+ * The Music app's state: Apple Music, TruckPlay's own app in the look of Apple's own (iPadOS 26's Music, its
  * Now Playing CarPlay's). Apple Music's web player, run by the host in a hidden WebView (crates/host
  * apple_music.rs), plays and answers the app's questions (Home, New, Radio, the Library, a search, an album's
  * songs) from its own page, through MusicKit. The app shows what it asked for at once (a song pressed plays
@@ -150,7 +152,7 @@ interface AppleMusicState {
 const NO_VIEWS: Record<Tab, View[]> = { home: [], new: [], radio: [], library: [], search: [] }
 
 export const useAppleMusic = create<AppleMusicState>()(() => ({
-  // Outside WestPlay (a plain browser) there's no host to say: the preview starts signed out.
+  // Outside TruckPlay (a plain browser) there's no host to say: the preview starts signed out.
   signedIn: isInHost() ? null : false,
   playing: null,
   signingIn: false,
@@ -182,8 +184,9 @@ export function appleMusic(command: AppleMusicCommand): void {
 
 // --- The account -------------------------------------------------------------------------------------------
 
-/** How long the app waits for the web player to say before showing Apple Music signed out. */
-const ACCOUNT_WAIT = 8000
+/** How long the app waits for the web player to say before showing Apple Music signed out: long enough for it to start
+ * the first time, on a slow PC or connection (after 8 s, it said signed out to players who weren't). */
+const ACCOUNT_WAIT = 60_000
 
 /** Signed in, signed out, or not known yet (the web player starting): known by `ACCOUNT_WAIT` at the latest,
  * signed out then. */
@@ -228,6 +231,8 @@ function signedInOr(prompt: Prompt): boolean {
 useAppleMusic.subscribe((state, before) => {
   if (state.signedIn !== before.signedIn && before.signedIn !== null) {
     asking.clear()
+    // Nor a song still awaited: a few seconds on, it was said not to play.
+    stopExpecting()
     useAppleMusic.setState({
       playback: null,
       nowPlaying: false,
@@ -518,6 +523,9 @@ export function jumpTo(offset: number): void {
   })
 }
 
+/** Its name among the cab's players (pauseWithGame.ts). */
+export const PLAYER = 'apple music'
+
 /** How long Apple Music has to say it plays what was asked for, before the app says it couldn't. */
 const PLAY_WAIT = 10000
 let playWait: ReturnType<typeof setTimeout> | undefined
@@ -627,7 +635,8 @@ export function receivePlayback(playback: AppleMusicPlayback | null): void {
       preview: playback.preview,
       shuffle: playback.shuffle,
       repeat: playback.repeat,
-      volume: playback.volume,
+      // A fade's steps aren't the volume the player chose (fade.ts).
+      volume: fading(PLAYER) ? (was?.volume ?? playback.volume) : playback.volume,
       direction,
     },
     // What Apple Music says of the song's favourite is the latest (not said: what was known stays).
@@ -679,7 +688,7 @@ export function useAppleMusicSource(): { source: MediaSource; artwork: string | 
     if (!playback || !track) return null
     return {
       source: {
-        id: 'westplay-apple-music',
+        id: 'truckplay-apple-music',
         service: 'appleMusic',
         title: track.name,
         artist: track.artist,
@@ -731,8 +740,7 @@ export function useNow(running: boolean): number {
   const [now, setNow] = useState(() => performance.now())
   useEffect(() => {
     if (!running) return
-    const timer = setInterval(() => setNow(performance.now()), 250)
-    return () => clearInterval(timer)
+    return onTick(() => setNow(performance.now()))
   }, [running])
   return now
 }

@@ -21,7 +21,8 @@
 //! `u16::MAX`: no road), flags (u16)), by model; then the bridges' triangles' vertices (where in the tile, u16 each,
 //! how high, cm, u16). Both gzipped.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use crate::fast::HashMap;
 use std::path::Path;
 
 use crate::buildings::{self, Building, Ground, Levels, Placement, PrefabLook, ShapePart};
@@ -129,7 +130,7 @@ fn merged(triangles: &[[[f32; 3]; 3]], cell: f32) -> Vec<[[f32; 3]; 3]> {
         return triangles.to_vec();
     }
     let key = |v: [f32; 3]| v.map(|c| (c / cell).floor() as i32);
-    let mut cells: HashMap<[i32; 3], ([f64; 3], f64)> = HashMap::new();
+    let mut cells: HashMap<[i32; 3], ([f64; 3], f64)> = HashMap::default();
     for v in triangles.iter().flatten() {
         let entry = cells.entry(key(*v)).or_insert(([0.0; 3], 0.0));
         for (sum, c) in entry.0.iter_mut().zip(v) {
@@ -137,7 +138,7 @@ fn merged(triangles: &[[[f32; 3]; 3]], cell: f32) -> Vec<[[f32; 3]; 3]> {
         }
         entry.1 += 1.0;
     }
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::fast::HashSet::default();
     let mut out = Vec::new();
     for t in triangles {
         let keys = t.map(key);
@@ -173,7 +174,7 @@ fn model_file(levels: &[Vec<[[f32; 3]; 3]>], top: f32) -> Vec<u8> {
     header.extend(top.to_le_bytes());
     header.extend((levels.len() as u32).to_le_bytes());
     for triangles in levels {
-        let mut index: HashMap<[i16; 3], u32> = HashMap::new();
+        let mut index: HashMap<[i16; 3], u32> = HashMap::default();
         let mut vertices: Vec<[i16; 3]> = Vec::new();
         let mut indices: Vec<u32> = Vec::with_capacity(triangles.len() * 3);
         for v in triangles.iter().flatten() {
@@ -247,7 +248,7 @@ fn placed_bridge(triangles: &[[[f32; 3]; 3]], node: &Node, scale: [f32; 3], deck
         }
         at
     }
-    let mut first: HashMap<[i32; 3], usize> = HashMap::new();
+    let mut first: HashMap<[i32; 3], usize> = HashMap::default();
     for (index, t) in triangles.iter().enumerate() {
         for v in t {
             let other = *first.entry(key(v)).or_insert(index);
@@ -265,7 +266,7 @@ fn placed_bridge(triangles: &[[[f32; 3]; 3]], node: &Node, scale: [f32; 3], deck
             })
         })
         .collect();
-    let mut boxes: HashMap<usize, [f32; 4]> = HashMap::new();
+    let mut boxes: HashMap<usize, [f32; 4]> = HashMap::default();
     for (index, t) in world.iter().enumerate() {
         let root = find(&mut parent, index);
         let b = boxes.entry(root).or_insert([f32::MAX, f32::MAX, f32::MIN, f32::MIN]);
@@ -357,7 +358,7 @@ fn placed_one(
 }
 
 /// Where each step of [`write`] starts, of the whole of it, by the time each took (the base map and ProMods 2.84,
-/// normal effort, 2026-11-12, `WESTPLAY_MAP_PHASES`: the models 83%, the placements 10%, the files 7%).
+/// normal effort, 2026-11-12, `TRUCKPLAY_MAP_PHASES`: the models 83%, the placements 10%, the files 7%).
 mod share {
     pub const PLACEMENTS: f32 = 0.83;
     pub const FILES: f32 = 0.925;
@@ -424,7 +425,7 @@ pub fn write(
         // triangles).
         type Making = Option<(buildings::ModelShape, Option<Vec<u8>>, Option<Vec<[[f32; 3]; 3]>>)>;
         type Shown = (Option<Vec<bool>>, Option<[u32; 3]>);
-        let mut making: HashMap<Shown, Making> = HashMap::new();
+        let mut making: HashMap<Shown, Making> = HashMap::default();
         let mut made = Vec::new();
         for &(id, key, road) in *group {
             let variant = match key {

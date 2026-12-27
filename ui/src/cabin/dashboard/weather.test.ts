@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { stringsFor } from '../state/strings'
+import { STRINGS, stringsFor } from '../state/strings'
 import { isNight, nextChange, roads, weatherView } from './weather'
 
 const noon = 12 * 60
 const midnight = 0
+
+await STRINGS.load('en_gb')
+await STRINGS.load('tr_tr')
 
 describe('weatherView', () => {
   it('says the weather where the truck is, with its symbol', () => {

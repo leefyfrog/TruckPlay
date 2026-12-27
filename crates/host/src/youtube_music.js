@@ -1,5 +1,5 @@
-// WestPlay, in YouTube Music's web player (youtube_music.rs): YouTube Music's own page, run hidden under the cab.
-// The YouTube Music app the player sees is WestPlay's own; this answers its questions and plays as it asks,
+// TruckPlay, in YouTube Music's web player (youtube_music.rs): YouTube Music's own page, run hidden under the cab.
+// The YouTube Music app the player sees is TruckPlay's own; this answers its questions and plays as it asks,
 // through the page's own player:
 //
 // - Questions (Home, Explore, a page, a search, an album's, playlist's or artist's page, the Library, a song's
@@ -84,7 +84,7 @@
   const addStyle = () => {
     const parent = document.head || document.documentElement
     if (parent) parent.appendChild(style)
-    else requestAnimationFrame(addStyle)
+    else setTimeout(addStyle, 16)
   }
   addStyle()
 
@@ -159,10 +159,29 @@
     const element = document.getElementById('movie_player')
     return typeof element?.getPlayerState === 'function' ? element : null
   }
-  // The player bar, and its own buttons (shuffle, repeat): pressed as the player presses them. The bar builds its
-  // buttons in its own time (a command can come before they're there): waited for, 3 s at most.
+  // The player bar, and what its own shuffle and repeat buttons do: asked of the bar itself (its `onRepeatButtonClick`, its
+  // queue's `shuffle`), as it doesn't always have the buttons (a narrow page folds them into a menu: waited for in
+  // vain, the app showed shuffle and repeat go back off 3 s later). A bar without them: its buttons pressed, waited for
+  // as it builds them in its own time, 3 s at most.
   const bar = () => document.querySelector('ytmusic-player-bar')
-  const press = async (name) => {
+  const OWN = {
+    shuffle: (on) => {
+      const own = bar()
+      if (typeof own?.onShuffleButtonClick === 'function') return () => own.onShuffleButtonClick()
+      // The queue's own only shuffles: off again is the button's.
+      return on && typeof own?.queue?.shuffle === 'function' ? () => own.queue.shuffle() : null
+    },
+    repeat: () => {
+      const own = bar()
+      return typeof own?.onRepeatButtonClick === 'function' ? () => own.onRepeatButtonClick() : null
+    },
+  }
+  const press = async (name, on = true) => {
+    const own = OWN[name]?.(on)
+    if (own) {
+      own()
+      return true
+    }
     for (let waited = 0; waited < 3000; waited += 50) {
       const button = bar()?.querySelector(`.${name}`)
       if (button) {
@@ -942,7 +961,7 @@
     shuffle: async ({ on }) => {
       await ready
       if (Boolean(state()?.queue?.shuffleEnabled) === Boolean(on)) return tellPlayback()
-      return change('shuffle', () => press('shuffle'))
+      return change('shuffle', () => press('shuffle', Boolean(on)))
     },
     // The player bar's own Repeat goes off, all, one: pressed until it's as asked, each press taken by the page's
     // store before the next (1 s at most). Pressed again after a fixed 60 ms, the store not having taken the press
@@ -1127,7 +1146,7 @@
 
   // The truck's own speakers (cab_sound.js, loaded first): the player's media element, told the speakers, the
   // head and the camera by the host.
-  const cab = window.westplayCabSound?.(() => media(), post)
+  const cab = window.truckplayCabSound?.(() => media(), post)
   if (cab) setInterval(() => cab.tick(), 250)
   const CAB = {
     speakers: (data) => cab?.speakers(data.speakers),

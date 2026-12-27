@@ -192,9 +192,9 @@ export function MapPage(props: PageProps) {
             detail={cw.map.fastDetail}
             accessory={
               <Switch
-                on={settings.map.fast}
+                on={settings.map.fullSpeed}
                 label={cw.map.fast}
-                change={(fast) => update({ ...settings, map: { ...settings.map, fast } })}
+                change={(fullSpeed) => update({ ...settings, map: { ...settings.map, fullSpeed } })}
               />
             }
           />
@@ -217,6 +217,7 @@ export function MapPage(props: PageProps) {
                     const map = maps.find((each) => each.dir === profile.dir)
                     return (
                       <ProfileRow
+                        mapped
                         key={profile.dir}
                         profile={map ? livePlaying(profile, map) : profile}
                         map={map?.status}
@@ -231,6 +232,7 @@ export function MapPage(props: PageProps) {
                     .filter((each) => each.truckersmp)
                     .map((each) => (
                       <ProfileRow
+                        mapped
                         key={`${each.dir}#${each.promods ? 'promods' : ''}`}
                         profile={{
                           name: each.promods ? 'TruckersMP ProMods' : 'TruckersMP',

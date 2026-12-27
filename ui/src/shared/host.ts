@@ -1,8 +1,8 @@
 import type { CustomWallpaper, IconSet } from './customize'
 
 /**
- * Messages from the WestPlay host to the cabin page (WebView2 web messages). Mirrors the Rust side:
- * `westplay_shared::Telemetry`, `westplay_shared::TruckInfo`, the screen layout the game draws WestPlay on
+ * Messages from the TruckPlay host to the cabin page (WebView2 web messages). Mirrors the Rust side:
+ * `truckplay_shared::Telemetry`, `truckplay_shared::TruckInfo`, the screen layout the game draws TruckPlay on
  * (an id from crates/shared/screen_layouts.txt), and the app's dev commands.
  */
 
@@ -65,7 +65,47 @@ export interface TruckInfo {
   name: string
 }
 
-/** The player's job (`westplay_shared::JobInfo`): names localized by the game. */
+/** How the truck is (`truckplay_shared::Vehicle`): Celsius, psi, litres, km; damage 0 to 1. */
+export interface Vehicle {
+  waterTemperature: number
+  oilTemperature: number
+  oilPressure: number
+  airPressure: number
+  batteryVoltage: number
+  adBlue: number
+  adBlueCapacity: number
+  fuelCapacity: number
+  /** Litres a kilometre. */
+  consumption: number
+  odometer: number
+  engineDamage: number
+  transmissionDamage: number
+  cabinDamage: number
+  chassisDamage: number
+  wheelsDamage: number
+  trailerChassisDamage: number
+  trailerBodyDamage: number
+  trailerWheelsDamage: number
+  cargoDamage: number
+  /** In-game minutes until the driver must rest, once the game says (`restKnown`). */
+  restIn: number
+  restKnown: boolean
+}
+
+/** What the game says happened: what a delivery earned, or what the rest cost, in the game's currency. */
+export interface Happened {
+  kind: 'delivered' | 'cancelled' | 'fined' | 'toll'
+  game: 'ets2' | 'ats' | null
+  amount: number
+  /** Of a delivery: km, experience, the cargo's damage (0 to 1). */
+  distance: number
+  xp: number
+  damage: number
+  /** What a fine is for. */
+  offence: string
+}
+
+/** The player's job (`truckplay_shared::JobInfo`): names localized by the game. */
 export interface JobInfo {
   /** There is a job. */
   active: boolean
@@ -89,17 +129,46 @@ export interface JobInfo {
 /** What a keybind does: the music's volume a step up or down, or it paused or played on; or, a volume key held
  * (two seconds: owner 2026-11-03), the next song or the one before (or the song's start, past its first seconds). */
 export type KeybindAction =
-  'volumeUp' | 'volumeDown' | 'playPause' | 'nextTrack' | 'previousTrack' | 'brightnessDown' | 'brightnessUp'
+  | 'volumeUp'
+  | 'volumeDown'
+  | 'playPause'
+  | 'nextTrack'
+  | 'previousTrack'
+  | 'brightnessDown'
+  | 'brightnessUp'
+  /** The voice assistant's key (cabin/assistant). */
+  | 'assistant'
+  /** The instrument cluster's next view. */
+  | 'clusterView'
+
+/** What the host's ears and voice tell of a request (crates/host assistant.rs): it listens; it `heard` a sentence, or
+ * something that's none of them, or nothing; it has no microphone or no recogniser; or what it was to say is said. */
+export type AssistantEvent = 'listening' | 'heard' | 'unclear' | 'silence' | 'noMicrophone' | 'noSpeech' | 'spoken'
+
+/** What the page asks of them: listen for one of `phrases` (`{city}` in one standing for any of `cities`), say a text,
+ * or stop either. */
+export type AssistantCommand =
+  { listen: { id: number; phrases: string[]; cities: string[] } } | { say: { id: number; text: string; always?: boolean } } | 'stop'
 
 export type HostMessage =
   | { type: 'telemetry'; data: Telemetry }
   | { type: 'truck'; data: TruckInfo }
   | { type: 'job'; data: JobInfo }
-  /** `null` until the game has drawn a WestPlay screen. Checked against the known ids on arrival. */
+  | { type: 'vehicle'; data: Vehicle; game?: 'ets2' | 'ats' | null }
+  | ({ type: 'happened' } & Happened)
+  /** Whether the cab's screen can be seen now (the camera outside, the game's menu up or its window put away: not). */
+  | { type: 'watched'; on: boolean }
+  /** The interaction key is held (or the screen toggled on for the mouse), or let go of. */
+  | { type: 'using'; on: boolean }
+  /** The game is short of frames: the map is drawn less often. */
+  | { type: 'strain'; on: boolean }
+  /** The game's frames in the last second, each second while the page wants them (`gameRate`). */
+  | { type: 'gameRate'; rate: number }
+  /** `null` until the game has drawn a TruckPlay screen. Checked against the known ids on arrival. */
   | { type: 'screen'; layout: string | null }
-  /** The settings the page applies: whether the truck's own strip stays beside WestPlay
-   * (`westplay_host::settings::TruckStrip`), the wallpaper (`null`: none chosen yet) and the player's icon set
-   * (`null`: WestPlay's own). Sent as the page loads and whenever they change. */
+  /** The settings the page applies: whether the truck's own strip stays beside TruckPlay
+   * (`truckplay_host::settings::TruckStrip`), the wallpaper (`null`: none chosen yet) and the player's icon set
+   * (`null`: TruckPlay's own). Sent as the page loads and whenever they change. */
   | {
       type: 'settings'
       truckStrip: string
@@ -111,6 +180,34 @@ export type HostMessage =
       buildings?: boolean
       /** Whether its roads rise to their real heights. */
       roads?: boolean
+      /** Light mode, for weaker PCs (crates/host light.rs). */
+      light?: boolean
+      /** The PC has memory to spare, and a graphics card with room beside the game (crates/host pc.rs). */
+      roomy?: boolean
+      strongGraphics?: boolean
+      /** How much of its full size the map is drawn at, percent; none: as light mode says. */
+      mapSharpness?: number | null
+      /** The frames a second given to the game; none: automatic. */
+      fps?: number | null
+      /** How large everything on the screen is, and the cursor, percent (cabin/state/zoom.ts). */
+      zoom?: number
+      cursorSize?: number
+      /** How far a volume key turns the music, percent. */
+      volumeStep?: number
+      /** Whether the screen rests while nothing happens on it. */
+      rest?: boolean
+      /** TruckPlay's instrument cluster over the truck's own. */
+      cluster?: boolean
+      /** What it shows, and in what colour. */
+      clusterView?: ClusterView
+      clusterTheme?: ClusterTheme
+      clusterColor?: ClusterColor
+      /** Notifications on it. */
+      clusterNotices?: boolean
+      /** Its blind spot warnings. */
+      clusterBlind?: boolean
+      /** What speeds and distances are shown in. */
+      units?: Units
       /** The player's own tone curve (Settings › Equalizer), and whether it plays (Custom) or not (Recommended). */
       equalizer?: Equalizer
       equalizerCustom?: boolean
@@ -118,7 +215,12 @@ export type HostMessage =
       language?: string | null
     }
   /** The player's own wallpapers and icon sets (shared/customize.ts), their files at `CABIN_FILES`. */
-  | { type: 'customize'; wallpapers: CustomWallpaper[]; iconSets: IconSet[] }
+  | {
+      type: 'customize'
+      wallpapers: CustomWallpaper[]
+      iconSets: IconSet[]
+      appIcons?: Partial<Record<string, number>>
+    }
   /** The music's spectrum as it plays, while the page asks for it (`spectrum`): bars from the lows to the
    * highs, spaced by octaves, each 0 (silent) to 255; all 0 when it stops. */
   | { type: 'spectrum'; bars: number[] }
@@ -129,7 +231,7 @@ export type HostMessage =
   | { type: 'garages'; owned: string[]; headquarters: string | null }
   /** The game's answer to the page's `route` request `id`. */
   | { type: 'routeAnswer'; id: number; answer: RouteAnswer }
-  /** WestPlay's own routes for the page's `routes` request `id` (none: no road graph, or no way there). */
+  /** TruckPlay's own routes for the page's `routes` request `id` (none: no road graph, or no way there). */
   | { type: 'routes'; id: number; routes: PlannedRoute[] }
   /** What route `index` offered for the page's `routes` request `id` is drawn from, read from the game's files as the
    * game's route is (`route` and `routePaths`): its map nodes, `[x, z, forward x, forward z]`, the ways through its
@@ -152,7 +254,7 @@ export type HostMessage =
   | { type: 'typed'; events: TypedEvent[] }
   /** Whether the player's own keyboard types into the field selected. */
   | { type: 'typingState'; state: TypingState }
-  /** Whether the player plays on a map by HVT, which WestPlay doesn't allow; and the game's language. */
+  /** Whether the player plays on a map by HVT, which TruckPlay doesn't allow; and the game's language. */
   | { type: 'mapBlock'; hvt: boolean; language: string | null }
   /** Whether the player's profile has the game's time zones on (its clock the time where the truck is). */
   | { type: 'timeZones'; on: boolean }
@@ -177,8 +279,8 @@ export type HostMessage =
     }
   /** The truck's progress along the route: the index of the map node ahead of it. */
   | { type: 'routeNext'; next: number }
-  /** Open (or close) WestPlay on the truck's screen: the companion window's switch. */
-  | { type: 'westplay'; open: boolean }
+  /** Open (or close) TruckPlay on the truck's screen: the companion window's switch. */
+  | { type: 'truckplay'; open: boolean }
   /** The game's weather (`null` when it can't be read: no game, or a game version whose weather the host
    * doesn't know). */
   | { type: 'weather'; weather: GameWeather | null }
@@ -189,13 +291,25 @@ export type HostMessage =
   /** Whether the game's window shows (`false`: minimised, or on another desktop; in front or not: Lossless
    * Scaling's window is in front of it). */
   | { type: 'gameShown'; shown: boolean }
-  /** The player's stops along the route `id`: their map nodes' indices in it, ascending (not WestPlay's own
+  /** The player's stops along the route `id`: their map nodes' indices in it, ascending (not TruckPlay's own
    * waypoints, nor the destination). */
-  | { type: 'routeStops'; id: number | null; stops: number[] }
+  | {
+      type: 'routeStops'
+      id: number | null
+      stops: number[]
+      /** Each stop's map node, and the route's last (uids, hex), to set the route again without one of them. */
+      nodes?: (string | null)[]
+      end?: string | null
+    }
+  /** The road nearest the point of the page's `near` request `id`: its map node (uid, hex; `null`: none there) and
+   * where it is, metres. */
+  | { type: 'near'; id: number; node: string | null; x: number; z: number }
   /** The game's menu gone while it's still paused: its still picture before the truck moves on. */
   | { type: 'menuGone'; gone: boolean }
   /** A keybind of the player's (the companion's Controls), pressed in the game. */
   | { type: 'keybind'; action: KeybindAction }
+  /** The voice assistant's request `id`, and with `heard`, the sentence. */
+  | { type: 'assistant'; id: number; event: AssistantEvent; text?: string | null }
   /** Whether the game runs. As it closes, the host closes the web players; the page powers off and forgets
    * its last telemetry. */
   | { type: 'game'; running: boolean }
@@ -210,7 +324,7 @@ export type HostMessage =
   | { type: 'youtubeAccount'; signedIn: boolean; avatar: string | null }
   /** Whether Google's sign-in window is open on the PC's desktop. */
   | { type: 'youtubeSignIn'; open: boolean }
-  /** The map the cab shows: its folder in WestPlay's maps (served at `https://westplay.maps/`), and when it
+  /** The map the cab shows: its folder in TruckPlay's maps (served at `https://westplay.maps/`), and when it
    * was built; `null` for none (none built yet). */
   | { type: 'map'; folder: string | null; built: number | null }
   /** Spotify's web player: whether it's signed in and playing (`null`: not running), and whether its sign-in
@@ -218,7 +332,7 @@ export type HostMessage =
   | { type: 'spotify'; signedIn: boolean | null; playing: boolean | null; signingIn: boolean }
   /** Spotify's answer to the Spotify app's question `id` (`failed`: Spotify didn't answer). */
   | ({ type: 'spotifyAnswer'; id: number; failed?: boolean } & Partial<SpotifyAnswers>)
-  /** What Spotify plays (on WestPlay, or elsewhere on the account through Spotify Connect); `null`: nothing. */
+  /** What Spotify plays (on TruckPlay, or elsewhere on the account through Spotify Connect); `null`: nothing. */
   | { type: 'spotifyPlayback'; playback: SpotifyPlayback | null }
   /** Apple Music's web player: whether it's signed in and playing (`null`: not running), and whether its
    * sign-in window is open on the PC. */
@@ -238,6 +352,12 @@ export type HostMessage =
   | { type: 'musicFolder'; folder: string | null; songs: PlayerSong[] }
   /** What Player plays; `null`: nothing. */
   | { type: 'playerPlayback'; playback: PlayerPlayback | null }
+  /** The radio: the games' own stations (`null`: none there), a search's (`null`: the directory didn't answer), what
+   * plays, and its song. */
+  | { type: 'radioStations'; ets2: RadioStation[] | null; ats: RadioStation[] | null }
+  | { type: 'radioFound'; id: number; stations: RadioStation[] | null }
+  | { type: 'radioPlayback'; playback: RadioPlayback | null }
+  | { type: 'radioTitle'; title: string | null }
   /** YouTube Music's web player: whether it's signed in and playing (`null`: not running), whether its sign-in
    * window is open on the PC, and the account's picture (Google's). YouTube's sign-in: they share it. */
   | {
@@ -251,7 +371,7 @@ export type HostMessage =
   | ({ type: 'youtubeMusicAnswer'; id: number; failed?: boolean } & Partial<YouTubeMusicAnswers>)
   /** What YouTube Music plays; `null`: nothing. */
   | { type: 'youtubeMusicPlayback'; playback: YouTubeMusicPlayback | null }
-  /** A Safari tab's page as it is now (`westplay_host::safari::TabState`). */
+  /** A Safari tab's page as it is now (`truckplay_host::safari::TabState`). */
   | { type: 'safariTab'; tab: number; state: SafariTabState }
   /** A page opened a new window: a new tab `tab`, after the page's own (`opener`), its page already live. */
   | { type: 'safariOpened'; tab: number; opener: number }
@@ -267,6 +387,18 @@ export type HostMessage =
   | { type: 'safariNoDownload'; tab: number }
   /** Whether any of Safari's pages plays sound. */
   | { type: 'safariPlaying'; playing: boolean }
+  /** A web app's page, as a Safari tab's (`truckplay_host::web_apps`: Twitch, Kick, Vimeo, Instagram, Facebook). */
+  | { type: 'webAppTab'; tab: number; state: SafariTabState }
+  | { type: 'webAppOpened'; tab: number; opener: number }
+  | { type: 'webAppClosed'; tab: number }
+  | { type: 'webAppLetGo'; tab: number }
+  | { type: 'webAppDialog'; tab: number; dialog: SafariDialog }
+  /** At `https://westplay.app-pages/tab-<tab>.png`. */
+  | { type: 'webAppPicture'; tab: number; version: number }
+  | { type: 'webAppNoDownload'; tab: number }
+  | { type: 'webAppPlaying'; playing: boolean }
+  /** Which web apps are signed in, as far as known, and whose sign-in is open on the PC. */
+  | { type: 'webAppAccounts'; signedIn: Record<string, boolean>; signingIn: string | null }
 
 /** The game's weather: the one there is and the one it's turning to (the same once it has); in game minutes,
  * how long until the game changes it next; and how wet the roads are, percent. Each of the last two `null`
@@ -297,6 +429,60 @@ export const EQUALIZER_MOST = 6
 
 export const FLAT: Equalizer = { bass: 0, mid: 0, treble: 0 }
 
+/** What the instrument cluster shows (`truckplay_host::settings::ClusterView`): the map over all of it, two large dials,
+ * the trip's figures between them, or the speed alone for the night; and the colour of its arcs. */
+export const CLUSTER_VIEWS = ['map', 'gauges', 'trip', 'quiet'] as const
+export type ClusterView = (typeof CLUSTER_VIEWS)[number]
+export const CLUSTER_VIEW_NAMES: Record<ClusterView, string> = {
+  map: 'Full map',
+  gauges: 'Large gauges',
+  trip: 'Trip computer',
+  quiet: 'Night',
+}
+/** How it's drawn (`truckplay_cluster::LOOKS`), in the order they're offered. */
+export const CLUSTER_THEMES = {
+  truckplay: 'TruckPlay',
+  sport: 'Sport',
+  chrome: 'Chrome',
+  vintage: 'Vintage',
+  neon: 'Neon',
+  carbon: 'Carbon',
+  arctic: 'Arctic',
+  digital: 'Digital',
+  amber: 'Amber',
+  midnight: 'Midnight',
+  gold: 'Black Gold',
+  race: 'Race',
+  ocean: 'Ocean',
+  sunset: 'Sunset',
+  minimal: 'Minimal',
+  stealth: 'Stealth',
+} as const
+export type ClusterTheme = keyof typeof CLUSTER_THEMES
+export const CLUSTER_THEME_IDS = Object.keys(CLUSTER_THEMES) as ClusterTheme[]
+/** The theme's own, or one over it. */
+export const CLUSTER_COLORS = ['auto', 'blue', 'red', 'orange', 'green', 'purple', 'white'] as const
+export type ClusterColor = (typeof CLUSTER_COLORS)[number]
+
+/** What speeds and distances are shown in: as the game has it (`auto`), or one chosen. */
+export type Units = 'auto' | 'kmh' | 'mph'
+
+/** What the page says for the instrument cluster, worded (`truckplay_host::cluster::Told`). */
+export interface ClusterTold {
+  mph: boolean
+  clock: string
+  next: { turn: string; angle: number; distance: string; words: string; metres: number } | null
+  arrival: string
+  remaining: string
+  media: string
+  /** What the trip has come to, each with its name (its trip computer). */
+  trip: [string, string][]
+  /** A notification, for as long as it's news. */
+  notice: { id: number; icon: string; title: string; words: string } | null
+  /** How bright it is, of all it can be: less at night, with the screen. */
+  light: number
+}
+
 /** The tone as the host may send it: each band a whole number of dB within the range (anything else flat). */
 export function toEqualizer(value: unknown): Equalizer {
   const told = (value ?? {}) as Partial<Record<keyof Equalizer, unknown>>
@@ -314,15 +500,19 @@ export type PageMessage =
   /** The cab's guidance (the next turn it shows and how far), every 30 s while there's a route, for the host's log
    * (cabin/maps/guidanceLog.ts). */
   | { type: 'guidance'; line: string }
-  /** Whether WestPlay is open on the truck's screen (or the truck's original screen shows): posted as the
+  /** Whether TruckPlay is open on the truck's screen (or the truck's original screen shows): posted as the
    * page connects and whenever it changes, for the companion window. */
-  | { type: 'westplay'; open: boolean }
-  /** The wallpaper chosen in Settings (wallpapers.ts), kept with WestPlay's settings (the companion's too). */
+  | { type: 'truckplay'; open: boolean }
+  /** The wallpaper chosen in Settings (wallpapers.ts), kept with TruckPlay's settings (the companion's too). */
   | { type: 'wallpaper'; id: string }
   /** The Vehicle Bar (the truck's strip) kept or not, chosen in Settings › Appearance, kept the same way. */
   | { type: 'truckStrip'; strip: 'auto' | 'off' }
+  /** The screen's zoom and the cursor's size chosen in the cab's Settings, percent, to keep with the settings. */
+  | { type: 'screenSizes'; zoom: number; cursorSize: number }
+  /** How much of the PC TruckPlay may use, chosen after the FPS test (shared/performance.ts), to keep the same way. */
+  | { type: 'performance'; light: boolean; fps: number | null; mapSharpness: number | null }
   /** The players' tone, set in Settings › Equalizer: the player's curve, and whether it plays (Custom) or the
-   * speakers as tuned (Recommended); kept with WestPlay's settings and played by every player. */
+   * speakers as tuned (Recommended); kept with TruckPlay's settings and played by every player. */
   | ({ type: 'equalizer'; custom: boolean } & Equalizer)
   /** The music's spectrum wanted (Settings › Equalizer open) or not: the host answers `spectrum` as it plays. */
   | { type: 'spectrum'; on: boolean }
@@ -331,6 +521,23 @@ export type PageMessage =
   | { type: 'brightness'; level: number }
   /** Whether what's under the cursor is light: the host draws it dark there. */
   | { type: 'cursorLight'; light: boolean }
+  /** Whether the page wants the game's frame rate each second (the FPS test: apps/tools/fpsTest.ts). */
+  | { type: 'gameRate'; on: boolean }
+  /** Nothing happens on the screen (cabin/state/rest.ts), or something does again. */
+  | { type: 'calm'; on: boolean }
+  /** What the instrument cluster shows of the route and the music; and it turned on or off in Settings. */
+  | { type: 'cluster'; told: ClusterTold }
+  | { type: 'clusterOn'; on: boolean }
+  | { type: 'clusterView'; view: ClusterView }
+  | { type: 'clusterTheme'; theme: ClusterTheme }
+  | { type: 'clusterColor'; color: ClusterColor }
+  | { type: 'clusterNotices'; on: boolean }
+  | { type: 'clusterBlind'; on: boolean }
+  /** The route's stretch ahead for the cluster's map: x and z in turn, metres; empty: no route. */
+  | { type: 'clusterRoute'; line: number[] }
+  | { type: 'units'; units: Units }
+  /** A screen change is animating, or has ended: its frames all go to the game. */
+  | { type: 'moving'; on: boolean }
   /** Where the host's cursor may be seen (page pixels): the CarPlay area, its corners round as its black ones, a
    * little inside the frame's edge (shell/cursorArea.ts). */
   | { type: 'cursorArea'; area: { left: number; top: number; right: number; bottom: number; radius: number } }
@@ -345,24 +552,35 @@ export type PageMessage =
   | { type: 'follow'; id: number; index: number }
   /** What stopping at each of these map nodes (uids, hex) would add to the trip the game's route makes. */
   | { type: 'detours'; id: number; nodes: string[] }
+  /** Which road is nearest a point of the map (metres), to go to (Choose on map). */
+  | { type: 'near'; id: number; x: number; z: number }
+  /** The voice assistant's ears and voice. */
+  | { type: 'assistant'; command: AssistantCommand }
   /** The text field selected, a number that changes with every selection (0: none), for the player's own
    * keyboard to type into while the truck stands still. */
   | { type: 'typing'; selection: number }
   /** A command for YouTube's player, or a question for YouTube (answered with `youtubeAnswer`). */
   | { type: 'youtube'; command: YouTubeCommand }
-  /** A command for Spotify's web player (`westplay_host::spotify::Command`): `show` places it, in the frame's
+  /** A command for Spotify's web player (`truckplay_host::spotify::Command`): `show` places it, in the frame's
    * pixels, where the Spotify app cuts the page open. */
   | { type: 'spotify'; command: SpotifyCommand }
-  /** A command for Apple Music's web player (`westplay_host::apple_music::Command`). */
+  /** A command for Apple Music's web player (`truckplay_host::apple_music::Command`). */
   | { type: 'appleMusic'; command: AppleMusicCommand }
-  /** A command for YouTube Music's web player (`westplay_host::youtube_music::Command`). */
+  /** A command for YouTube Music's web player (`truckplay_host::youtube_music::Command`). */
   | { type: 'youtubeMusic'; command: YouTubeMusicCommand }
-  /** A command for Player's own player (`westplay_host::music_folder::Command`). */
+  /** A command for Player's own player (`truckplay_host::music_folder::Command`). */
   | { type: 'player'; command: PlayerCommand }
-  /** What the Safari app asks of its pages (`westplay_host::safari::Command`). */
+  /** The Radio app's, for the host's `radio`. */
+  | { type: 'radio'; command: RadioCommand }
+  /** What the Safari app asks of its pages (`truckplay_host::safari::Command`). */
   | { type: 'safari'; command: SafariCommand }
+  /** The same of a web app's page, or its sign-in or sign-out (`truckplay_host::web_apps::Command`). */
+  | {
+      type: 'webApp'
+      command: { action: 'page'; command: SafariCommand } | { action: 'signIn' | 'signOut'; app: string }
+    }
 
-/** A Safari tab's page (`westplay_host::safari::TabState`): its address and title, whether it loads, whether it
+/** A Safari tab's page (`truckplay_host::safari::TabState`): its address and title, whether it loads, whether it
  * can go back or forward, its icon's address, its colour at the top (a CSS colour), whether it's full screen,
  * the field pressed in it (a password's value as dots) and why it failed to load. */
 export interface SafariTabState {
@@ -385,7 +603,7 @@ export interface SafariTabState {
   list?: SafariList
 }
 
-/** A page's drop-down list (`westplay_host::safari::List`): its options, the one picked (-1: none), and where it is
+/** A page's drop-down list (`truckplay_host::safari::List`): its options, the one picked (-1: none), and where it is
  * (frame pixels from the page's top left; none: not known). */
 export interface SafariList {
   id: string
@@ -401,7 +619,7 @@ export interface SafariDialog {
   text?: string
 }
 
-/** What the Safari app asks of its pages (`westplay_host::safari::Command`): a tab shown at a rectangle of the
+/** What the Safari app asks of its pages (`truckplay_host::safari::Command`): a tab shown at a rectangle of the
  * frame (pixels; `covers`: where the cab draws over it there, its own and the mouse's), and the rest. */
 export type SafariCommand =
   | {
@@ -443,7 +661,7 @@ export type SafariCommand =
   /** The websites' data from `since` on (ms since 1970; 0: all of it). */
   | { action: 'forgetWebsites'; since?: number }
 
-/** A song of the game's music folder (`westplay_host::music_folder::Song`): its file's name, and what its tags
+/** A song of the game's music folder (`truckplay_host::music_folder::Song`): its file's name, and what its tags
  * say (none on a file without them): title, artist, length (seconds; 0: not known), cover (a file at
  * `https://westplay.music-covers/`). */
 export interface PlayerSong {
@@ -454,9 +672,35 @@ export interface PlayerSong {
   cover?: string
 }
 
+/** An internet station (the host's `radio::Station`). */
+export interface RadioStation {
+  url: string
+  name: string
+  genre: string
+  /** Its language or country. */
+  place: string
+  /** kbps; 0: not known. */
+  bitrate: number
+}
+
+export interface RadioPlayback {
+  playing: boolean
+  /** Asked to play, its sound not come yet. */
+  loading: boolean
+  /** It couldn't be played, after a few tries. */
+  failed: boolean
+}
+
+export type RadioCommand =
+  | { action: 'play'; url?: string }
+  | { action: 'pause' }
+  | { action: 'volume'; percent: number }
+  | { action: 'stations' }
+  | { action: 'search'; id: number; query: string }
+
 export type PlayerRepeat = 'off' | 'all' | 'one'
 
-/** What Player plays (`westplay_host::music_folder::Playback`): the song (its file), playing or not (loading:
+/** What Player plays (`truckplay_host::music_folder::Playback`): the song (its file), playing or not (loading:
  * asked to, its sound not come yet), where and how long (seconds), the options, the volume (0 to 1), and where
  * it is in the songs playing. */
 export interface PlayerPlayback {
@@ -484,7 +728,7 @@ export type PlayerCommand =
   | { action: 'shuffle'; on: boolean }
   | { action: 'repeat'; mode: PlayerRepeat }
 
-/** What the Spotify app asks of Spotify's web player (`westplay_host::spotify::Command`), run hidden by the
+/** What the Spotify app asks of Spotify's web player (`truckplay_host::spotify::Command`), run hidden by the
  * host: its sign-in, a question (answered with `spotifyAnswer` and the same `id`), and the player's controls
  * (`play` with a context plays it, from `track`; without, it plays on). */
 export type SpotifyCommand =
@@ -633,12 +877,12 @@ export interface SpotifyPlayback {
   repeat: SpotifyRepeat
   /** The playing device's volume, 0 to 1 (`null`: none Spotify can set). */
   volume: number | null
-  /** Playing on WestPlay's own device, not another of the account's (a phone); missing: taken as here. */
+  /** Playing on TruckPlay's own device, not another of the account's (a phone); missing: taken as here. */
   here?: boolean
   next: SpotifyTrack[]
 }
 
-/** What the Music app asks of Apple Music's web player (`westplay_host::apple_music::Command`), run hidden by
+/** What the Music app asks of Apple Music's web player (`truckplay_host::apple_music::Command`), run hidden by
  * the host: its sign-in (MusicKit's own window, on the PC), a question (answered with `appleMusicAnswer` and
  * the same `id`), and the player's controls. Ids are Apple Music's type and its own id: `albums:1440…`. */
 export type AppleMusicCommand =
@@ -777,7 +1021,7 @@ export interface AppleMusicAnswers {
   lyrics: Lyrics
 }
 
-/** A song's words, as Apple Music and Spotify answer them (`westplay_host::lyrics::Lyrics`): line by line with
+/** A song's words, as Apple Music and Spotify answer them (`truckplay_host::lyrics::Lyrics`): line by line with
  * when each is sung (`synced`; seconds, `end` 0: until the next), where a stanza starts, where they're from
  * (Spotify's provider, Apple Music's songwriters), Spotify's colours for them, and whether they're written
  * right to left. No lines: no words for the song. */
@@ -808,7 +1052,7 @@ export interface AppleMusicPlayback {
   next: AppleMusicTrack[]
 }
 
-/** What the YouTube Music app asks of YouTube Music's web player (`westplay_host::youtube_music::Command`), run
+/** What the YouTube Music app asks of YouTube Music's web player (`truckplay_host::youtube_music::Command`), run
  * hidden by the host: its sign-in (Google's, YouTube's own: they share it), a question (answered with
  * `youtubeMusicAnswer` and the same `id`), the language it answers in, and the player's controls (`play` with
  * `watch` plays it; without, it plays on). */
@@ -1015,7 +1259,7 @@ export interface YouTubeMusicPlayback {
   ad: boolean
 }
 
-/** What the YouTube app asks of YouTube's player (hidden, under the page) or of YouTube (`westplay_host::
+/** What the YouTube app asks of YouTube's player (hidden, under the page) or of YouTube (`truckplay_host::
  * youtube::Command`). `show` places the video, in the frame's pixels. */
 export type YouTubeCommand =
   | { action: 'load'; video: string; start?: number }
@@ -1142,7 +1386,7 @@ export type TypingState = 'off' | 'typing' | 'paused'
  * alone (not on a job), or no more stops. */
 export type RouteAction = 'addStop' | 'go' | 'end'
 
-/** A route WestPlay planned (crates/host planner.rs): what it's planned for, its length (metres) and time
+/** A route TruckPlay planned (crates/host planner.rs): what it's planned for, its length (metres) and time
  * (seconds), both on the map's ground (the page gives them in the game's scale), and its line through its
  * map nodes (`[x, z]`, metres). */
 export interface PlannedRoute {
@@ -1153,7 +1397,7 @@ export interface PlannedRoute {
 }
 
 /** How the game answered: done, or why not (`noAnswer`: no game to ask, or it didn't answer in time;
- * `elevated`: the game runs as administrator, so WestPlay can't see its route, a `followed` answer's). */
+ * `elevated`: the game runs as administrator, so TruckPlay can't see its route, a `followed` answer's). */
 export type RouteAnswer =
   'done' | 'alreadyThere' | 'onJob' | 'full' | 'noSuchNode' | 'unsupported' | 'unexpected' | 'noAnswer' | 'elevated'
 
@@ -1173,7 +1417,7 @@ declare global {
  * even inside a WebView2 (the companion's own). See cabin/demo.ts. */
 export const IS_DEMO = typeof location !== 'undefined' && new URLSearchParams(location.search).has('demo')
 
-/** Whether the page runs inside the WestPlay host (and not in a plain browser preview, nor as the demo). */
+/** Whether the page runs inside the TruckPlay host (and not in a plain browser preview, nor as the demo). */
 export function isInHost(): boolean {
   return !IS_DEMO && window.chrome?.webview !== undefined
 }

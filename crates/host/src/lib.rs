@@ -1,20 +1,27 @@
-//! WestPlay host: renders the in-cabin UI in an offscreen WebView2 and feeds it to the game plugin.
+//! TruckPlay host: renders the in-cabin UI in an offscreen WebView2 and feeds it to the game plugin.
 //!
 //! [`run`] owns one STA thread: it pumps window messages for WebView2, keeps the capture pipeline on the
 //! game's GPU, forwards telemetry from the bridge to the page, and beats the host heartbeat.
 
 #[macro_use]
 pub mod log;
+pub mod light;
+mod app_icons;
 mod apple_music;
-pub mod browser;
 mod brightness;
+pub mod browser;
 mod camera;
 mod capture;
 mod cursor;
+mod cluster;
 pub mod customize;
 pub mod fitted;
+mod focus;
+mod game_fps;
 mod game_settings;
 mod gpu;
+#[cfg(test)]
+mod gpu_contention;
 pub mod graphics;
 mod handover;
 mod lyrics;
@@ -22,22 +29,24 @@ mod map_process;
 pub mod maps;
 mod music_folder;
 mod performance;
+mod pc;
 mod planner;
 mod play_log;
 mod player;
+mod radio;
 mod pointer;
 pub mod route;
 mod route_change;
 mod safari;
-#[cfg(test)]
-mod gpu_contention;
 pub mod settings;
 mod signin;
 pub mod speakers;
 mod spotify;
 pub mod startup;
 mod typing;
+pub mod assistant;
 mod weather;
+mod web_apps;
 mod webview;
 mod worker;
 mod youtube;
@@ -45,10 +54,11 @@ mod youtube_music;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
-use westplay_shared::{BridgeMapping, JobInfo, Keybind, Telemetry, TruckInfo, screen_layouts};
+use truckplay_setup::game::Kind;
+use truckplay_shared::{BridgeMapping, Happened, JobInfo, Keybind, Telemetry, TruckInfo, Vehicle, screen_layouts};
 use windows::Win32::Foundation::LUID;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage};
@@ -61,11 +71,11 @@ use route::{RouteUpdate, RouteWatch};
 use settings::SharedSettings;
 use weather::{Sky, Weather, WeatherWatch};
 use webview::{OffscreenWebView, Stage};
-use westplay_mapdata::junctions::Turn;
+use truckplay_mapdata::junctions::Turn;
 
 pub use webview::{Error, wait_for_browsers};
 /// Size the cabin page is rendered at: the size of the frames the plugin copies into the screen textures.
-pub use westplay_shared::{SCREEN_HEIGHT, SCREEN_WIDTH};
+pub use truckplay_shared::{SCREEN_HEIGHT, SCREEN_WIDTH};
 
 /// Built-in page used when no UI URL is given: shows that frames and telemetry arrive.
 pub const TEST_PAGE: &str = include_str!("test_page.html");
@@ -90,6 +100,8 @@ pub struct Status {
     pub adapter: Option<String>,
     /// The GPU the cab is drawn on, and the game's (`None` until the game runs).
     pub cab_adapter: Option<String>,
+    /// That card's id among `adapters`: two the same have one name.
+    pub cab_adapter_id: Option<String>,
     pub game_adapter: Option<String>,
     /// The PC's GPUs, for the player to choose the cab's (the high-performance ones first).
     pub adapters: Vec<graphics::Adapter>,
@@ -97,21 +109,27 @@ pub struct Status {
     pub dropped_total: u64,
     pub game_connected: bool,
     /// Which game is connected (`None`: none, or a plugin that doesn't say).
-    pub game: Option<westplay_setup::game::Kind>,
+    pub game: Option<truckplay_setup::game::Kind>,
     pub screen_drawing: bool,
-    /// Whether the truck the player is in is one WestPlay shows in, as the plugin last saw (`None`: not known yet,
+    /// Whether TruckPlay's instrument cluster is being drawn in the truck.
+    pub cluster_drawing: bool,
+    /// The game's own frames a second while driving, at each level of its graphics driven at.
+    pub game_fps: Vec<game_fps::Average>,
+    /// Whether the truck the player is in is one TruckPlay shows in, as the plugin last saw (`None`: not known yet,
     /// or no game).
     pub truck_supported: Option<bool>,
     /// The coach the player drives: how many speakers its passengers' set plays through (its body's, from the
     /// save's fitted parts). `None` in a truck, with no game, or before the coach's parts are read: the companion's
     /// Coach speakers greyed out then (owner 2026-11-13).
     pub coach_speakers: Option<u32>,
-    /// Whether the game runs as administrator: WestPlay can't read its route, guidance or weather then
+    /// Whether the game runs as administrator: TruckPlay can't read its route, guidance or weather then
     /// ([`is_elevated`]), and the player is told to start it normally.
     pub game_elevated: bool,
-    /// Whether WestPlay is open on the truck's screen (otherwise the truck's original screen shows, with
-    /// WestPlay's button to come back), as the cabin page last said; `None` until it has.
-    pub westplay_open: Option<bool>,
+    /// Whether the game runs without DirectX 11 (with OpenGL or DirectX 12), which TruckPlay's screen needs.
+    pub wrong_renderer: bool,
+    /// Whether TruckPlay is open on the truck's screen (otherwise the truck's original screen shows, with
+    /// TruckPlay's button to come back), as the cabin page last said; `None` until it has.
+    pub truckplay_open: Option<bool>,
     /// Whether YouTube is signed in, as its page last said (`None`: not known, YouTube not run yet), and
     /// whether Google's sign-in window is open. Nothing else of the account.
     pub youtube_signed_in: Option<bool>,
@@ -123,9 +141,12 @@ pub struct Status {
     /// window open.
     pub apple_music_signed_in: Option<bool>,
     pub apple_music_signing_in: bool,
+    /// The web apps' (Twitch, Kick, Vimeo, Instagram, Facebook): which are signed in, as far as known, and which is
+    /// signing in.
+    pub web_apps: web_apps::Accounts,
     /// The map of the profile played: ready, being built, waiting for the game to close...
     pub map: maps::MapStatus,
-    /// The map the cab shows: its folder in WestPlay's maps, and when it was built (the companion's
+    /// The map the cab shows: its folder in TruckPlay's maps, and when it was built (the companion's
     /// onboarding shows it too).
     pub map_folder: Option<String>,
     pub map_built: Option<u64>,
@@ -141,6 +162,15 @@ pub struct AccountRequests {
     pub youtube: AccountRequest,
     pub spotify: AccountRequest,
     pub apple_music: AccountRequest,
+    /// The web apps', by their place in `web_apps::APPS`.
+    pub web_apps: [AccountRequest; web_apps::COUNT],
+}
+
+impl AccountRequests {
+    /// The web app `id`'s, if there's one.
+    pub fn web_app(&self, id: &str) -> Option<&AccountRequest> {
+        self.web_apps.get(web_apps::place(id)?)
+    }
 }
 
 /// One service's request, the latest not carried out yet.
@@ -183,9 +213,9 @@ impl AccountRequest {
     }
 }
 
-/// A request to open or close WestPlay on the truck's screen (the companion window's switch), from any
+/// A request to open or close TruckPlay on the truck's screen (the companion window's switch), from any
 /// thread, for the host to pass on to the cabin page, which owns that state (its sidebar's truck button and
-/// its WestPlay button change it too).
+/// its TruckPlay button change it too).
 #[derive(Debug, Default)]
 pub struct OpenRequest(AtomicU8);
 
@@ -194,7 +224,7 @@ impl OpenRequest {
     const CLOSE: u8 = 1;
     const OPEN: u8 = 2;
 
-    /// Asks for WestPlay to be opened or closed (replacing a request not passed on yet).
+    /// Asks for TruckPlay to be opened or closed (replacing a request not passed on yet).
     pub fn request(&self, open: bool) {
         self.0.store(if open { Self::OPEN } else { Self::CLOSE }, Ordering::Release);
     }
@@ -215,11 +245,11 @@ pub struct Config {
     pub content: Content,
     /// WebView2 user data (cache, cookies) lives here.
     pub data_dir: PathBuf,
-    /// Requests to open or close WestPlay on the truck's screen, from any thread.
+    /// Requests to open or close TruckPlay on the truck's screen, from any thread.
     pub open_request: Arc<OpenRequest>,
     /// Signing YouTube or Spotify in or out (or finding out whether it is), from the companion window.
     pub accounts: Arc<AccountRequests>,
-    /// Called on the host thread about once per second, and right after WestPlay opens or closes.
+    /// Called on the host thread about once per second, and right after TruckPlay opens or closes.
     pub on_status: Box<dyn FnMut(&Status) + Send>,
     /// The player's settings; changes are applied as they happen.
     pub settings: Arc<SharedSettings>,
@@ -228,10 +258,10 @@ pub struct Config {
     pub on_settings: Box<dyn FnMut(&settings::Settings) + Send>,
     /// Bumped whenever the player's wallpapers or icon sets change (`customize`): the page is told again.
     pub customize_changed: Arc<std::sync::atomic::AtomicU64>,
-    /// The game WestPlay is set up in (the companion's setup sets it): its map is built for the cab.
+    /// The game TruckPlay is set up in (the companion's setup sets it): its map is built for the cab.
     pub game: Arc<maps::SetUpGame>,
-    /// WestPlay's map builder (`westplay-maps.exe`), each map built in a process of its own; `None`: built in
-    /// WestPlay's (a development build that hasn't built it).
+    /// TruckPlay's map builder (`truckplay-maps.exe`), each map built in a process of its own; `None`: built in
+    /// TruckPlay's (a development build that hasn't built it).
     pub map_builder: Option<PathBuf>,
 }
 
@@ -252,6 +282,11 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     host.pid.store(std::process::id(), Ordering::Release);
     startup::mark("host: game bridge open");
 
+    light::apply(&config.settings.get());
+    let cluster = cluster::Cluster::start(bridge.clone(), config.settings.clone(), match &config.content {
+        Content::Folder { root, .. } => Some(root.clone()),
+        _ => None,
+    });
     let stage = Stage::new(config.width, config.height)?;
     // The GPU the cab is drawn on (graphics.rs): the player's choice, the game's if it's running, or Windows'
     // high-performance one. Every WebView of this run draws on it.
@@ -261,6 +296,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     webview::draw_on(cab_gpu.map(graphics::browser_argument));
     if let Some(luid) = cab_gpu {
         log!("the cab is drawn on {}", graphics::name_of(luid, &adapters).unwrap_or_default());
+        pc::draws_on(adapters.iter().find(|adapter| graphics::same(adapter.luid, luid)).map_or(0, |adapter| adapter.memory));
     }
     let webview = cab_webview(&stage, config.width, config.height, &config.data_dir.join("webview2"))?;
     stage.add(&webview, true)?;
@@ -274,7 +310,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         }
     }
     startup::mark("host: cabin page requested");
-    // What WestPlay costs while the game runs, in the log each minute (performance.rs).
+    // What TruckPlay costs while the game runs, in the log each minute (performance.rs).
     let mut meter = performance::Meter::new(match &config.content {
         Content::Url(url) => performance::host_of(url).unwrap_or_default(),
         Content::Html(_) => String::new(),
@@ -298,6 +334,10 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     let safari_pictures = config.data_dir.join("safari-tabs");
     let _ = std::fs::create_dir_all(&safari_pictures);
     webview.map_folder_to_any_page(safari::TABS_HOST, &safari_pictures)?;
+    // The web apps' pages' (web_apps.rs).
+    let app_pictures = config.data_dir.join("app-pages");
+    let _ = std::fs::create_dir_all(&app_pictures);
+    webview.map_folder_to_any_page(web_apps::PICTURES_HOST, &app_pictures)?;
     // The folder and its songs as last listed (sent again when the page reloads).
     let mut music_dir: Option<PathBuf> = None;
     let mut music_listing: Option<String> = None;
@@ -314,12 +354,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     let mut status = Status {
         webview_version: webview.version.clone(),
         cab_adapter: cab_gpu.and_then(|luid| graphics::name_of(luid, &adapters)),
+        cab_adapter_id: cab_gpu
+            .and_then(|luid| adapters.iter().find(|adapter| graphics::same(adapter.luid, luid)))
+            .map(|adapter| adapter.id.clone()),
         adapters: adapters.clone(),
         ..Default::default()
     };
 
     let mut pipeline: Option<Pipeline> = None;
-    let mut generation_counter = 0u32;
     let mut last_check = Instant::now() - Duration::from_secs(10);
     let mut last_stats = Instant::now();
     let mut last_telemetry_post = Instant::now();
@@ -328,8 +370,25 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     let mut nearby_sent: Option<u64> = None;
     let mut last_nearby_post = Instant::now();
     let mut last_telemetry: Option<Telemetry> = None;
+    // As the page was last told it, and when: less often while nothing happens on it (`light::calm`).
+    let (mut told_telemetry, mut told_telemetry_at): (Option<Telemetry>, _) = (None, Instant::now());
+    // Nothing happens on the page (its word), and whether the mouse is in it, as it was last told.
+    let (mut calm, mut using) = (false, false);
     let mut last_truck: Option<TruckInfo> = None;
     let mut last_job: Option<JobInfo> = None;
+    let mut last_vehicle: Option<Vehicle> = None;
+    let mut last_vehicle_post = Instant::now();
+    // The last thing said to have happened (`None`: not looked yet).
+    let mut last_happened: Option<u32> = None;
+    // Whether anyone can see the cab's screen, as last told to the page (its map rests meanwhile).
+    let mut watched = true;
+    // The game's frames as last counted, and whether it's short of them (`light::Strain`).
+    let mut strain = light::Strain::default();
+    // The game whose mod the cluster's display was last read from.
+    let mut cluster_game: Option<Kind> = None;
+    // Whether the page wants the game's frame rate each second.
+    let mut game_rate = false;
+    let mut strain_frames: Option<(u64, Instant)> = None;
     let mut last_layout: Option<u32> = None;
     // The game's menu gone while it's still paused (`camera::MenuGone`), and as last told to the page.
     let mut menu = camera::MenuGone::default();
@@ -342,15 +401,10 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     let mut spectrum = false;
     // The screen's light (`brightness.rs`), as the page's Settings set it: full till it says.
     let mut screen_light = 1.0;
-    // Where the page is on the frame (`westplay_shared::page_place`): the whole frame until a screen asks for another
+    // Where the page is on the frame (`truckplay_shared::page_place`): the whole frame until a screen asks for another
     // shape, or a bus's Gps part for its glass.
-    let mut page_place = westplay_shared::PagePlace {
-        left: 0,
-        top: 0,
-        width: config.width,
-        rows: config.height,
-        height: config.height,
-    };
+    let mut page_place =
+        truckplay_shared::PagePlace { left: 0, top: 0, width: config.width, rows: config.height, height: config.height };
     let mut pointer = Pointer::new(config.width, config.height);
     // The screen's cursor, drawn into the frames the game takes (cursor.rs), and whether the page was last told the
     // host draws it (`None`: not told since it loaded).
@@ -358,7 +412,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     let mut cursor_told: Option<bool> = None;
     // Whether what's under the cursor is light, as last read from the frame (`capture::Capture::light_under`).
     let mut cursor_light: Option<bool> = None;
-    // What the player's latest save says (their garages, a map WestPlay doesn't allow), kept to send again
+    // What the player's latest save says (their garages, a map TruckPlay doesn't allow), kept to send again
     // when the page reloads.
     let player_watch = PlayerWatch::start(bridge.clone());
     // The speakers of the parts of the truck the player is in, for the trucks whose speakers come with them.
@@ -391,22 +445,24 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     let mut truckersmp = false;
     let mut truckersmp_checked = Instant::now() - TRUCKERSMP_CHECK_EVERY;
     // The game it runs in, as last told the page with it (its servers are that game's).
-    let mut truckersmp_game: Option<westplay_setup::game::Kind> = None;
+    let mut truckersmp_game: Option<truckplay_setup::game::Kind> = None;
     // The page's changes to the game's route, waiting for the plugin's answer.
     let mut route_changes = route_change::RouteChanges::default();
-    // WestPlay's own routes to a place, planned for the page before Go (planner.rs), and the one picked
+    // TruckPlay's own routes to a place, planned for the page before Go (planner.rs), and the one picked
     // being handed to the game's GPS (handover.rs).
+    // The voice assistant, once its key is pressed.
+    let mut assistant: Option<assistant::Assistant> = None;
     let mut planner = planner::Planner::start();
     let mut following: Option<Following> = None;
     // The game's route as its map nodes (0 for points inside junctions), for the hand-over.
     let mut route_uids: Option<Vec<u64>> = None;
-    // The game's waypoints with the route, the ones WestPlay put in to hold a route it handed over (kept once
+    // The game's waypoints with the route, the ones TruckPlay put in to hold a route it handed over (kept once
     // it follows: they stay in the game's route), and the player's stops among them as last told to the page.
     let mut route_waypoints: Vec<u64> = Vec::new();
     let mut held_vias: Vec<u64> = Vec::new();
     let mut route_stops_message: Option<String> = None;
     // Whether the player's keyboard types into the page's field, as last told to the page.
-    let mut typing_state: Option<westplay_shared::TypingState> = None;
+    let mut typing_state: Option<truckplay_shared::TypingState> = None;
     // YouTube's player, while the page uses it, and how it last played (sent again when the page reloads).
     let mut youtube: Option<youtube::YouTube> = None;
     // Whether the game's camera is outside the cab (YouTube's sound muffled then), and the player's camera
@@ -419,6 +475,15 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     let mut youtube_account_message: Option<String> = None;
     // Whether YouTube's video was playing at its last report: a video that stops to buffer is logged.
     let mut youtube_was_playing = false;
+    // Until when YouTube and YouTube Music play, by their last word: their pages aren't drawn then, out of sight.
+    let (mut youtube_plays, mut youtube_music_plays): (Option<Instant>, Option<Instant>) = (None, None);
+    // Whether the player is in another window (`focus`).
+    let (mut focus, mut away) = (focus::Focus::default(), false);
+    let mut last_drawn_look = Instant::now();
+    // Since when (`None`: they aren't), and whether the cab's page has given its memory back meanwhile.
+    let (mut away_since, mut gave_back): (Option<Instant>, bool) = (None, false);
+    let mut game_fps = game_fps::GameFps::read(config.data_dir.join("game-fps.json"));
+    status.game_fps = game_fps.averages();
     // The picture not over YouTube's page last logged, and its video: logged as it changes, not every report.
     let mut youtube_picture: Option<(Option<String>, String)> = None;
     // Each player's playing, for the log (play_log.rs).
@@ -451,11 +516,23 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     let mut music_player: Option<music_folder::Player> = None;
     let mut music_player_playback: Option<String> = None;
     let mut music_player_log = play_log::PlayLog::new("player");
+    // The radio (radio.rs), while the page uses it, what it last said (sent again when the page reloads), and its lists.
+    let mut radio: Option<radio::Radio> = None;
+    let (mut radio_playback, mut radio_title): (Option<String>, Option<String>) = (None, None);
+    let mut radio_lists: Option<radio::Lists> = None;
+    let mut radio_stopped: Option<Instant> = None;
     // Safari's pages (safari.rs), while the page uses them, and what each tab last said (sent again when the page
     // reloads) and whether any plays.
     let mut safari: Option<safari::Safari> = None;
     let mut safari_tabs: std::collections::BTreeMap<u32, String> = std::collections::BTreeMap::new();
     let mut safari_playing = false;
+    // Twitch, Kick, Vimeo, Instagram and Facebook (web_apps.rs).
+    let mut web_apps = web_apps::WebApps::new(
+        (config.width, config.height),
+        config.data_dir.join("webview2-apps"),
+        app_pictures.clone(),
+        app_icons::Icons::new(&customize_dir, config.customize_changed.clone()),
+    );
     // The settings generation last applied (`None`: apply them once at startup).
     let mut applied_settings = None;
     // Each keybind's presses and holds the page was told of (`PluginBlock::keybind_presses`, `keybind_holds`).
@@ -485,7 +562,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 top: page_place.top as f32,
                 squeeze: page_place.rows as f32 / page_place.height.max(1) as f32,
             };
-            pipeline.capture.flush(cursor.look(Instant::now()), placement);
+            if !away {
+                pipeline.capture.flush(cursor.look(Instant::now()), placement);
+            }
             // Dark over something light, light over something dark: as the frame shows what's under it, whatever
             // draws it (owner 2026-11-09: "it shouldn't care what lies under it, app or not").
             if let Some(light) = pipeline.capture.light_under()
@@ -521,11 +600,11 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             startup_pending = log_startup(&bridge, pipeline.as_ref(), screen_frame_before);
         }
 
-        // WestPlay's frames go to the truck's screen while the host runs (the page, open or closed, is
+        // TruckPlay's frames go to the truck's screen while the host runs (the page, open or closed, is
         // what shows there).
         host.screen_enabled.store(1, Ordering::Release);
         if let Some(open) = config.open_request.take() {
-            let _ = webview.post_json(&westplay_message(open));
+            let _ = webview.post_json(&truckplay_message(open));
         }
         // The companion's YouTube, Spotify and Apple Music sign-ins or sign-outs, as the cab's would be (or only
         // running it, to know whether it's signed in).
@@ -563,6 +642,57 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             });
         }
 
+        for (at, request) in config.accounts.web_apps.iter().enumerate() {
+            let done = match request.take() {
+                Some(AccountAction::SignIn) => web_apps.sign_in(at),
+                Some(AccountAction::SignOut) => web_apps.sign_out(&stage, at),
+                Some(AccountAction::Check) | None => Ok(()),
+            };
+            if let Err(e) = done {
+                log!("[apps] couldn't sign {} in or out: {e}", web_apps::APPS[at].id);
+            }
+        }
+
+        // In front of the game or not: looked at on every turn while it isn't, to be back at once.
+        if (away || last_check.elapsed() >= Duration::from_millis(200)) && {
+            let game = if game_running { bridge.bridge().plugin.pid.load(Ordering::Relaxed) } else { 0 };
+            focus.look(game, config.settings.get().options.focus) != away
+        } {
+            away = !away;
+            light::set_away(away);
+            away_since = away.then(Instant::now);
+            if std::mem::take(&mut gave_back) {
+                webview.give_back(false);
+            }
+            log!("the game is {}", if away { "out of focus: nothing is drawn" } else { "in front again" });
+            if !away {
+                // All at once as it is now, not when it's next due.
+                told_telemetry = None;
+            }
+            last_drawn_look = Instant::now() - DRAWN_LOOK_EVERY;
+        }
+        // Gone for a while: the memory of its page is of more use to what the player does.
+        if !gave_back && !pc::has_memory() && away_since.is_some_and(|since| since.elapsed() >= GIVES_BACK_AFTER) {
+            gave_back = true;
+            webview.give_back(true);
+        }
+        // The pages drawn while somebody sees them, or until they play.
+        if last_drawn_look.elapsed() >= DRAWN_LOOK_EVERY {
+            last_drawn_look = Instant::now();
+            let plays = |until: Option<Instant>| until.is_some_and(|until| Instant::now() < until);
+            match &youtube {
+                Some(player) => player.draw(plays(youtube_plays)),
+                None => youtube_plays = None,
+            }
+            match &youtube_music {
+                Some(player) => player.draw(plays(youtube_music_plays)),
+                None => youtube_music_plays = None,
+            }
+            for browser in safari.iter().chain(web_apps.browser()) {
+                browser.draw();
+            }
+        }
+
         // Checked often so the game is picked up right away when it starts or switches GPU.
         if last_check.elapsed() >= Duration::from_millis(200) {
             last_check = Instant::now();
@@ -576,6 +706,8 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             let running = is_running(bridge.bridge().plugin.pid.load(Ordering::Relaxed));
             if running != game_running {
                 game_running = running;
+                game_fps.game(running);
+                status.game_fps = game_fps.averages();
                 if !running {
                     players_closing = true;
                     log!("the game closed: its web players are closed");
@@ -585,9 +717,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             let pid = bridge.bridge().plugin.pid.load(Ordering::Relaxed);
             if pid != elevated_pid {
                 elevated_pid = pid;
-                game_elevated = is_elevated(pid);
+                game_elevated = keeps_us_out(pid);
                 if game_elevated {
-                    log!("the game runs as administrator: WestPlay can't read its route, guidance or weather");
+                    log!("the game runs as administrator: TruckPlay can't read its route, guidance or weather");
                 }
             }
             let under_truckersmp = if !running {
@@ -598,7 +730,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 truckersmp_checked = Instant::now();
                 has_module(pid, TRUCKERSMP_MODULES)
             };
-            let game_kind = westplay_setup::game::Kind::of_bridge(bridge.bridge().plugin.game.load(Ordering::Relaxed));
+            let game_kind = truckplay_setup::game::Kind::of_bridge(bridge.bridge().plugin.game.load(Ordering::Relaxed));
             if under_truckersmp != truckersmp || (truckersmp && game_kind != truckersmp_game) {
                 if under_truckersmp != truckersmp {
                     log!("TruckersMP: {}", if under_truckersmp { "the game runs under it" } else { "not running" });
@@ -627,8 +759,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             if needs_rebuild {
                 host.frame_generation.store(0, Ordering::Release);
                 pipeline = None;
-                generation_counter = generation_counter.wrapping_add(1);
-                let generation = ((std::process::id() & 0x00ff_ffff) << 8) | (generation_counter & 0xff);
+                let generation = next_generation();
                 match build_pipeline(&config, &stage, &bridge, wanted, generation) {
                     Ok(built) => {
                         startup::mark(if wanted.is_some() {
@@ -642,6 +773,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         status.adapter = Some(built.gpu.adapter_name.clone());
                         status.error = None;
                         built.capture.set_light(screen_light);
+                        cluster.draw_on(&built.gpu, &bridge, generation);
                         pipeline = Some(built);
                     }
                     Err(e) => status.error = Some(format!("capture pipeline failed: {e}")),
@@ -651,7 +783,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 last_stats = Instant::now();
                 let plugin = &bridge.bridge().plugin;
                 let frames = pipeline.as_ref().map_or(0, |p| p.capture.frames.load(Ordering::Relaxed));
-                // WestPlay's screen drawn, or the cab's mark in a tablet truck (the tablet itself isn't said there,
+                // TruckPlay's screen drawn, or the cab's mark in a tablet truck (the tablet itself isn't said there,
                 // as it's drawn from outside the cab too): as the camera tells the cab drawn.
                 let screen_frame = camera::drawn_frame(
                     plugin.screen_frame.load(Ordering::Relaxed),
@@ -666,20 +798,37 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 status.game_connected = plugin.pid.load(Ordering::Relaxed) != 0 && alive && bridge.matches();
                 // A plugin of another version (the game still running from before an update): not used.
                 if !bridge.matches() && plugin.pid.load(Ordering::Relaxed) != 0 {
-                    status.error = Some("the game's WestPlay plugin is another version: restart the game".into());
+                    status.error = Some("the game's TruckPlay plugin is another version: restart the game".into());
                 }
                 status.game = status
                     .game_connected
-                    .then(|| westplay_setup::game::Kind::of_bridge(plugin.game.load(Ordering::Relaxed)))
+                    .then(|| truckplay_setup::game::Kind::of_bridge(plugin.game.load(Ordering::Relaxed)))
                     .flatten();
                 if let Some(kind) = status.game {
                     music_watch.game(kind);
+                    // The display the cluster goes on, as the mod the game mounted has it.
+                    if cluster_game != Some(kind) {
+                        cluster_game = Some(kind);
+                        let built = truckplay_setup::places::truckplay_documents()
+                            .map(|dir| dir.join(truckplay_setup::game_mod::file_name(kind)));
+                        cluster.set_shape(built.and_then(|built| truckplay_setup::cab_mark::cluster_shape(&built)));
+                    }
+                } else {
+                    cluster_game = None;
                 }
+                let cluster_age = plugin
+                    .heartbeat
+                    .load(Ordering::Relaxed)
+                    .saturating_sub(plugin.cluster_frame.load(Ordering::Relaxed));
+                status.cluster_drawing = status.game_connected
+                    && cluster.pictures() > 0
+                    && cluster_age < 120
+                    && config.settings.get().options.cluster.on;
                 status.screen_drawing = status.game_connected && screen_frame != 0 && screen_age < 120;
                 status.truck_supported = match plugin.truck_supported.load(Ordering::Relaxed) {
                     _ if !status.game_connected => None,
-                    westplay_shared::TRUCK_SUPPORTED => Some(true),
-                    westplay_shared::TRUCK_UNSUPPORTED => Some(false),
+                    truckplay_shared::TRUCK_SUPPORTED => Some(true),
+                    truckplay_shared::TRUCK_UNSUPPORTED => Some(false),
                     _ => None,
                 };
                 status.coach_speakers = coach_sets
@@ -687,6 +836,24 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     .filter(|_| status.game_connected)
                     .map(|(_, passengers)| passengers.len() as u32);
                 status.game_elevated = status.game_connected && game_elevated;
+                status.wrong_renderer = plugin.unseen.load(Ordering::Relaxed) == 1 && plugin_runs(plugin);
+                // Short of frames while it's played: less of TruckPlay, until it has them again.
+                let frames_now = (plugin.heartbeat.load(Ordering::Relaxed), Instant::now());
+                let playing = !away && status.screen_drawing && last_telemetry.is_some_and(|t| !t.paused);
+                if let (true, Some((before, at))) = (playing, strain_frames) {
+                    let rate = frames_now.0.saturating_sub(before) as f32 / at.elapsed().as_secs_f32().max(0.1);
+                    game_fps.second(rate, last_telemetry.map_or(0.0, |t| t.speed));
+                    status.game_fps = game_fps.averages();
+                    if game_rate {
+                        let _ = webview.post_json(&serde_json::json!({ "type": "gameRate", "rate": rate }).to_string());
+                    }
+                    if strain.second(rate) {
+                        log!("the game at {rate:.0} frames a second: {}", if strain.on() { "TruckPlay eases off" } else { "as usual again" });
+                        light::strain(strain.on());
+                        let _ = webview.post_json(&strain_message(strain.on()));
+                    }
+                }
+                strain_frames = playing.then_some(frames_now);
                 let mut profiles = vec![(performance::Profile::Cab, webview.environment())];
                 if let Some(spotify) = &spotify {
                     profiles.push((performance::Profile::Spotify, spotify.view().environment()));
@@ -724,6 +891,8 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             applied_settings = Some(config.settings.generation());
             // The player may have chosen another GPU: the list again too (an external GPU plugged in).
             let graphics = config.settings.get().graphics;
+            light::apply(&config.settings.get());
+            cursor.set_size(config.settings.get().screen.cursor());
             if graphics.gpu != chosen_gpu {
                 chosen_gpu = graphics.gpu;
                 adapters = graphics::adapters();
@@ -740,7 +909,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             let _ = webview.post_json(&settings_message(&config.settings.get()));
         }
         // Over Safari's tab shown, the mouse is its page's.
-        let web = safari.as_ref().and_then(|browser| {
+        let web = safari.as_ref().filter(|browser| browser.shown().is_some()).or(web_apps.browser()).and_then(|browser| {
             browser.shown().map(|(shown, view)| pointer::WebArea {
                 view,
                 area: safari::Rect { x: shown.x, y: shown.y, width: shown.width as f32, height: shown.height as f32 },
@@ -751,11 +920,18 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         });
         // Under the game's parking camera the screen takes no mouse.
         let plugin = &bridge.bridge().plugin;
-        let covered = westplay_shared::parking_camera_shown(
+        let covered = truckplay_shared::parking_camera_shown(
             plugin.parking_frame.load(Ordering::Acquire),
             plugin.heartbeat.load(Ordering::Acquire),
         );
         let mouse = pointer.update(&plugin.pointer, &webview, web, covered);
+        // The interaction key wakes a resting screen here, before the page has heard of it.
+        if mouse.active != using {
+            using = mouse.active;
+            calm &= !using;
+            light::calm(calm);
+            let _ = webview.post_json(&serde_json::json!({ "type": "using", "on": using }).to_string());
+        }
         cursor.follow(mouse, Instant::now());
         // The player's keybinds pressed (and the volume keys held) in the game: the page acts on each.
         for keybind in Keybind::ALL {
@@ -816,6 +992,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
         }
 
+        while let Some(Ok(message)) = assistant.as_ref().map(|assistant| assistant.messages.try_recv()) {
+            let _ = webview.post_json(&message);
+        }
         while let Ok(weather) = weather_watch.updates.try_recv() {
             let message = weather_message_for(weather);
             let _ = webview.post_json(&message);
@@ -825,6 +1004,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         while let Ok(update) = map_watch.updates.try_recv() {
             if map_shown != (update.folder.clone(), update.built) {
                 map_shown = (update.folder.clone(), update.built);
+                cluster.set_map(map_shown.0.as_deref().map(|folder| maps_dir.join(folder)));
                 let _ = webview.post_json(&maps::map_message(map_shown.0.as_deref(), map_shown.1));
                 (status.map_folder, status.map_built) = map_shown.clone();
                 (config.on_status)(&status);
@@ -863,11 +1043,18 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 Some(PageMessage::Ready) => {
                     // A page loaded anew asks again if it wants it.
                     spectrum = false;
+                    game_rate = false;
                     cursor_told = None;
                     startup::mark("page: running (its scripts loaded)");
                     last_telemetry = None;
+                    told_telemetry = None;
+                    (calm, using) = (false, false);
+                    light::calm(false);
                     last_truck = None;
                     last_job = None;
+                    last_vehicle = None;
+                    watched = true;
+                    let _ = webview.post_json(&strain_message(strain.on()));
                     last_layout = None;
                     typing_state = None;
                     let route = route_message
@@ -909,6 +1096,14 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     {
                         let _ = webview.post_json(playback);
                     }
+                    if radio.is_some() {
+                        for message in radio_playback.iter().chain(&radio_title) {
+                            let _ = webview.post_json(message);
+                        }
+                    }
+                    for message in web_apps.told_again() {
+                        let _ = webview.post_json(&message);
+                    }
                     if safari.is_some() {
                         for message in safari_tabs.values() {
                             let _ = webview.post_json(message);
@@ -926,9 +1121,9 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         let _ = webview.post_json(message);
                     }
                 }
-                Some(PageMessage::Westplay { open }) => {
-                    if status.westplay_open != Some(open) {
-                        status.westplay_open = Some(open);
+                Some(PageMessage::Truckplay { open }) => {
+                    if status.truckplay_open != Some(open) {
+                        status.truckplay_open = Some(open);
                         (config.on_status)(&status);
                     }
                 }
@@ -942,6 +1137,30 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         (config.on_settings)(&settings);
                     }
                 }
+                Some(PageMessage::ScreenSizes { zoom, cursor_size }) => {
+                    let mut settings = config.settings.get();
+                    let sizes = (settings::size(zoom), settings::size(cursor_size));
+                    if (settings.screen.zoom, settings.screen.cursor_size) != sizes {
+                        (settings.screen.zoom, settings.screen.cursor_size) = sizes;
+                        config.settings.set(settings.clone());
+                        (config.on_settings)(&settings);
+                    }
+                }
+                Some(PageMessage::Performance { light, fps, map_sharpness }) => {
+                    let mut settings = config.settings.get();
+                    let graphics = settings::GraphicsSettings {
+                        light,
+                        fps: fps.map(|fps| fps.clamp(20, 60)),
+                        map_sharpness: map_sharpness.map(|share| share.clamp(50, 100)),
+                        gpu: settings.graphics.gpu.clone(),
+                    };
+                    if settings.graphics != graphics {
+                        log!("performance chosen in the cab: light {light}, {fps:?} fps, map {map_sharpness:?}%");
+                        settings.graphics = graphics;
+                        config.settings.set(settings.clone());
+                        (config.on_settings)(&settings);
+                    }
+                }
                 Some(PageMessage::Spectrum { on }) => spectrum = on,
                 Some(PageMessage::Brightness { level }) => {
                     screen_light = brightness::light(level);
@@ -950,6 +1169,36 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     }
                 }
                 // The page's own guess, only where the frame isn't read (the page drawing its own cursor).
+                Some(PageMessage::GameRate { on }) => game_rate = on,
+                Some(PageMessage::Calm { on }) => {
+                    calm = on && !using;
+                    light::calm(calm);
+                }
+                Some(PageMessage::Moving { on }) => light::moving(on),
+                Some(PageMessage::Cluster { told }) => cluster.tell(told),
+                Some(PageMessage::ClusterRoute { line }) => cluster.set_route(&line),
+                Some(message @ (PageMessage::ClusterOn { .. } | PageMessage::ClusterView { .. } | PageMessage::ClusterTheme { .. } | PageMessage::ClusterColor { .. } | PageMessage::ClusterNotices { .. } | PageMessage::ClusterBlind { .. } | PageMessage::Units { .. })) => {
+                    let before = config.settings.get();
+                    let mut settings = before.clone();
+                    match message {
+                        PageMessage::ClusterOn { on } => settings.options.cluster.on = on,
+                        PageMessage::ClusterView { view } => settings.options.cluster.view = view,
+                        // In its own colours, whatever was chosen for the one before.
+                        PageMessage::ClusterTheme { theme } => {
+                            settings.options.cluster.theme = theme;
+                            settings.options.cluster.color = settings::ClusterColor::Auto;
+                        }
+                        PageMessage::ClusterNotices { on } => settings.options.cluster.notices = on,
+                        PageMessage::ClusterColor { color } => settings.options.cluster.color = color,
+                        PageMessage::ClusterBlind { on } => settings.options.cluster.blind = on,
+                        PageMessage::Units { units } => settings.options.units = units,
+                        _ => {}
+                    }
+                    if settings != before {
+                        config.settings.set(settings.clone());
+                        (config.on_settings)(&settings);
+                    }
+                }
                 Some(PageMessage::CursorLight { light }) => {
                     if !pipeline.as_ref().is_some_and(|pipeline| pipeline.capture.light_under().is_some()) {
                         cursor.set_light(light, Instant::now());
@@ -1024,10 +1273,34 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 Some(PageMessage::Player { command }) => {
                     if music_player.is_none() && matches!(command, music_folder::Command::Pause) {
                         // Nothing to pause: Player's player isn't running.
-                    } else if let Some(player) = start_music_player(&mut music_player, &stage, &config, music_dir.as_deref()) {
+                    } else if let Some(player) =
+                        start_music_player(&mut music_player, &stage, &config, music_dir.as_deref())
+                    {
                         let _ = player.command(&command);
                     }
                 }
+                Some(PageMessage::Radio { command }) => match command {
+                    radio::Command::Stations | radio::Command::Search { .. } => {
+                        radio_lists.get_or_insert_with(radio::Lists::start).ask(command);
+                    }
+                    radio::Command::Play { url } => {
+                        if let Some(radio) = start_radio(&mut radio, &stage, &config) {
+                            radio_title = None;
+                            radio_stopped = None;
+                            let _ = radio.play(url);
+                        }
+                    }
+                    radio::Command::Pause => {
+                        if let Some(radio) = &radio {
+                            let _ = radio.pause();
+                        }
+                    }
+                    radio::Command::Volume { percent } => {
+                        if let Some(radio) = &radio {
+                            let _ = radio.volume(percent);
+                        }
+                    }
+                },
                 Some(PageMessage::Safari { command }) => {
                     // Nothing to hide, pause or fade with Safari not running.
                     let idle = matches!(
@@ -1042,6 +1315,11 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         && let Err(e) = browser.command(&stage, &command)
                     {
                         log!("[safari] couldn't do what the cab asked: {e}");
+                    }
+                }
+                Some(PageMessage::WebApp { command }) => {
+                    if let Err(e) = web_apps.command(&stage, &command) {
+                        log!("[apps] couldn't do what the cab asked: {e}");
                     }
                 }
                 Some(PageMessage::Typing { selection }) => {
@@ -1069,6 +1347,11 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         let _ = webview.post_json(&overtaken);
                     }
                 }
+                Some(PageMessage::Assistant { command }) => {
+                    assistant
+                        .get_or_insert_with(|| assistant::Assistant::start(config.settings.clone()))
+                        .ask(command);
+                }
                 Some(PageMessage::Detours { id, nodes }) => {
                     // The trip's end: the last map node of the game's route.
                     let end = route_uids.as_ref().and_then(|uids| uids.iter().rev().find(|&&uid| uid != 0).copied());
@@ -1077,6 +1360,13 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         planner.ask_detours(id, &maps_dir, folder, (t.x as f32, t.z as f32, t.heading), end, stops);
                     }
                 }
+                Some(PageMessage::Near { id, x, z }) => match &map_shown.0 {
+                    Some(folder) => planner.ask_near(id, &maps_dir, folder, (x, z)),
+                    None => {
+                        let none = serde_json::json!({ "type": "near", "id": id, "node": null, "x": 0, "z": 0 });
+                        let _ = webview.post_json(&none.to_string());
+                    }
+                },
                 Some(PageMessage::Follow { id, index }) => {
                     let picked = planner.last.as_ref().filter(|last| last.id == id).and_then(|last| {
                         Some((
@@ -1092,12 +1382,12 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                             let _ = route_changes.ask(
                                 block,
                                 id | FOLLOWING,
-                                westplay_shared::RouteAction::Follow,
+                                truckplay_shared::RouteAction::Follow,
                                 end,
                                 &[],
                                 Instant::now(),
                             );
-                            let handover = handover::Handover::new(picked, roads, &positions);
+                            let handover = handover::Handover::new(picked, roads, &positions, handover::most_vias(index));
                             // The last hand-over's waypoints go as this one sets the game's (without them).
                             held_vias.clear();
                             following = Some(Following { id, handover, positions, answered: None });
@@ -1159,7 +1449,8 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         following = None;
                     }
                     handover::Step::GivesUp => {
-                        log!("route handed over: the game takes its own way");
+                        let place = follow.handover.only_the_place();
+                        log!("route handed over: the game takes its own way{}", if place { ", as it's to" } else { "" });
                         held_vias.clear();
                         // Its own way, with none of the waypoints that tried to hold it (owner 2026-10-21: they
                         // were left in the game).
@@ -1167,13 +1458,13 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                             let _ = route_changes.ask(
                                 block,
                                 follow.id | FOLLOWING,
-                                westplay_shared::RouteAction::Follow,
+                                truckplay_shared::RouteAction::Follow,
                                 end,
                                 &[],
                                 Instant::now(),
                             );
                         }
-                        let _ = webview.post_json(&followed_message(follow.id, false, "ownWay"));
+                        let _ = webview.post_json(&followed_message(follow.id, place, if place { "done" } else { "ownWay" }));
                         following = None;
                     }
                     step => {
@@ -1210,7 +1501,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                         let _ = route_changes.ask(
                             block,
                             follow.id | FOLLOWING,
-                            westplay_shared::RouteAction::Follow,
+                            truckplay_shared::RouteAction::Follow,
                             end,
                             vias,
                             Instant::now(),
@@ -1298,6 +1589,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                                 log!("[youtube] {video} stopped to buffer at {:.1} s", latest.time);
                             }
                             youtube_was_playing = latest.state == 1;
+                            youtube_plays = youtube_was_playing.then(|| Instant::now() + HEARD_LATELY);
                             // Playing with its picture not over the whole page (players, 2026-10-27: the next
                             // video small in the top left): what the page has, once a video and look.
                             if let Some(picture) = &latest.picture {
@@ -1522,6 +1814,47 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
         }
 
+        // What the radio's page says, for the page; its WebView failing closes it, as the game closing does.
+        if let Some(player) = &radio {
+            if player.failed() || players_closing {
+                log!("[radio] {}", if players_closing { "closed with the game" } else { "its browser failed: closed" });
+                if let Some(closing) = radio.take() {
+                    closing.close(&stage);
+                }
+                (radio_playback, radio_title) = (None, None);
+                let _ = webview.post_json(&radio::playback_message(None));
+            } else {
+                for report in player.take_reports() {
+                    match report {
+                        radio::Report::Spectrum(bars) => {
+                            let _ = webview.post_json(&speakers::spectrum_message(&bars));
+                        }
+                        radio::Report::Playback(playback) => {
+                            radio_stopped = (!playback.playing).then(Instant::now);
+                            let message = radio::playback_message(Some(&playback));
+                            let _ = webview.post_json(&message);
+                            radio_playback = Some(message);
+                        }
+                        radio::Report::Title(message) => {
+                            let _ = webview.post_json(&message);
+                            radio_title = Some(message);
+                        }
+                    }
+                }
+            }
+        }
+        // Stopped a while: closed (the page keeps its station, and playing opens it again).
+        if radio_stopped.is_some_and(|at| at.elapsed() >= pc::radio_kept()) {
+            radio_stopped = None;
+            if let Some(closing) = radio.take() {
+                log!("[radio] closed, not played for a while");
+                closing.close(&stage);
+            }
+        }
+        while let Some(Ok(message)) = radio_lists.as_ref().map(|lists| lists.messages.try_recv()) {
+            let _ = webview.post_json(&message);
+        }
+
         // What Safari's pages say, for the page; its browser failing closes it, as the game closing does (every tab
         // let go: the page shows them again as it wants them).
         if let Some(browser) = &mut safari {
@@ -1557,6 +1890,16 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     let _ = webview.post_json(&safari::Report::Playing(false).message());
                 }
             }
+        }
+
+        // The same of the web apps'.
+        let news = web_apps.take_news(&stage, players_closing);
+        for message in &news.messages {
+            let _ = webview.post_json(message);
+        }
+        if news.accounts {
+            status.web_apps = web_apps.accounts().clone();
+            (config.on_status)(&status);
         }
 
         // What YouTube Music's page says, and its sign-in window, for the page; its WebView failing closes it.
@@ -1622,6 +1965,12 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                             if let Some(line) = youtube_music_log.heard(heard) {
                                 log!("{line}");
                             }
+                            let plays = playback.as_deref().is_some_and(|playback| playback.playing && !playback.loading);
+                            // It says so as something changes: to the song's end, then.
+                            youtube_music_plays = playback.as_deref().filter(|_| plays).and_then(|playback| {
+                                let left = (playback.duration - playback.position).clamp(0.0, 86_400.0);
+                                Instant::now().checked_add(Duration::from_secs_f64(left))
+                            });
                             let message = youtube_music::playback_message(playback.as_deref());
                             let _ = webview.post_json(&message);
                             youtube_music_playback = Some(message);
@@ -1643,7 +1992,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         if let Some(message) = typing::typed_message(&typed, typing::clipboard_text) {
             let _ = webview.post_json(&message);
         }
-        let state = westplay_shared::TypingState::from_code(typing_block.state.load(Ordering::Acquire));
+        let state = truckplay_shared::TypingState::from_code(typing_block.state.load(Ordering::Acquire));
         if typing_state != Some(state) {
             typing_state = Some(state);
             let _ = webview.post_json(&typing::state_message(state));
@@ -1654,11 +2003,13 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         // quick as the game's cut).
         if let (Some(truck), Some(telemetry)) = (&last_truck, &last_telemetry) {
             let plugin = &bridge.bridge().plugin;
-            // The cab drawn: WestPlay's screen, or the cab's mark (the tablet's left out as the player looks away).
-            let cab_drawn = camera::drawn_frame(
-                plugin.screen_frame.load(Ordering::Acquire),
-                plugin.cab_frame.load(Ordering::Acquire),
-            );
+            // The cab drawn: TruckPlay's screen, or the cab's mark (the tablet's left out as the player looks away).
+            let (screen_frame, cab_frame) =
+                (plugin.screen_frame.load(Ordering::Acquire), plugin.cab_frame.load(Ordering::Acquire));
+            // The tablet drawn, but the camera far from the driver's seat: seen from outside, it says nothing of the cab.
+            let tablet = plugin.screen_layout.load(Ordering::Acquire) as usize == truckplay_shared::tablet_layout() + 1;
+            let through_glass = tablet && camera::Camera::far(telemetry);
+            let cab_drawn = if through_glass { cab_frame } else { camera::drawn_frame(screen_frame, cab_frame) };
             let game_frame = plugin.heartbeat.load(Ordering::Acquire);
             let (electrics, paused) = (telemetry.electric_enabled, telemetry.paused);
             let outside = camera.outside(truck.id.as_str(), cab_drawn, game_frame, electrics, paused);
@@ -1674,6 +2025,11 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                     log!("the game's menu has gone, the game about to run again");
                 }
                 let _ = webview.post_json(&serde_json::json!({ "type": "menuGone", "gone": gone }).to_string());
+            }
+            let seen = !away && is_watched(game_shown, camera::drawn_frame(screen_frame, cab_frame), game_frame);
+            if seen != watched {
+                watched = seen;
+                let _ = webview.post_json(&serde_json::json!({ "type": "watched", "on": seen }).to_string());
             }
             let distance = camera::Camera::distance(telemetry, outside).unwrap_or(0.0) as f32;
             let turn = game_settings.camera().steering_turn(telemetry.steering);
@@ -1704,14 +2060,20 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             if let Some(player) = &music_player {
                 let _ = player.cab(truck_speakers, head, outside, distance, equalizer, spectrum);
             }
+            if let Some(radio) = &radio {
+                let _ = radio.cab(truck_speakers, head, outside, distance, equalizer, spectrum);
+            }
             if let Some(browser) = &mut safari {
+                browser.cab(truck_speakers, head, outside, distance, equalizer, spectrum);
+            }
+            if let Some(browser) = web_apps.browser_mut() {
                 browser.cab(truck_speakers, head, outside, distance, equalizer, spectrum);
             }
         }
 
         // TruckersMP's players around the player, as the plugin last wrote them: to the page as they change (each
         // game frame's), at most 30 times a second; none when the game isn't under TruckersMP.
-        if last_nearby_post.elapsed() >= NEARBY_POST_EVERY {
+        if !away && last_nearby_post.elapsed() >= NEARBY_POST_EVERY {
             last_nearby_post = Instant::now();
             let nearby = if truckersmp { bridge.bridge().plugin.nearby.read() } else { None };
             let frame = nearby.as_ref().map(|nearby| nearby.frame).filter(|&frame| frame != 0);
@@ -1728,11 +2090,18 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             // game that closed leaves its last telemetry behind: not sent (a page reloading would power on).
             if game_running
                 && let Some(telemetry) = plugin.telemetry.read()
-                && last_telemetry != Some(telemetry)
             {
+                // What wakes the page is told at once; the rest, while it rests, a few times a second.
+                let state = |t: &Telemetry| (t.electric_enabled, t.engine_enabled, t.paused, t.speed.abs() > 0.3);
+                let news = last_telemetry.as_ref().map(state) != Some(state(&telemetry));
                 last_telemetry = Some(telemetry);
-                let message = serde_json::json!({ "type": "telemetry", "data": telemetry });
-                let _ = webview.post_json(&message.to_string());
+                let every = if away { AWAY_TOLD_EVERY } else { CALM_TOLD_EVERY };
+                let due = !(calm || away) || news || told_telemetry_at.elapsed() >= every;
+                if due && told_telemetry != Some(telemetry) {
+                    (told_telemetry, told_telemetry_at) = (Some(telemetry), Instant::now());
+                    let message = serde_json::json!({ "type": "telemetry", "data": telemetry });
+                    let _ = webview.post_json(&message.to_string());
+                }
             }
             if let Some(truck) = plugin.truck.read()
                 && last_truck != Some(truck)
@@ -1766,6 +2135,26 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
                 let message = serde_json::json!({ "type": "truck", "data": truck });
                 let _ = webview.post_json(&message.to_string());
             }
+            // How the truck is, once a second at most.
+            if game_running
+                && last_vehicle_post.elapsed() >= VEHICLE_POST_EVERY
+                && let Some(vehicle) = plugin.vehicle.read()
+                && last_vehicle != Some(vehicle)
+            {
+                last_vehicle_post = Instant::now();
+                last_vehicle = Some(vehicle);
+                let game = Kind::of_bridge(plugin.game.load(Ordering::Relaxed));
+                let message = serde_json::json!({ "type": "vehicle", "data": vehicle, "game": game });
+                let _ = webview.post_json(&message.to_string());
+            }
+            // A delivery, a fine: each once. What happened before this run of the host isn't news.
+            if let Some(happened) = plugin.happened.read()
+                && let Some(before) = last_happened.replace(happened.count)
+                && before != happened.count
+                && let Some(message) = happened_message(&happened, Kind::of_bridge(plugin.game.load(Ordering::Relaxed)))
+            {
+                let _ = webview.post_json(&message);
+            }
             if let Some(job) = plugin.job.read()
                 && last_job != Some(job)
             {
@@ -1783,7 +2172,7 @@ pub fn run(mut config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
         }
 
-        std::thread::sleep(Duration::from_millis(1));
+        std::thread::sleep(light::pause(game_running));
     }
 
     host.frame_generation.store(0, Ordering::Release);
@@ -1820,18 +2209,30 @@ impl Liveness {
     }
 }
 
-/// Being the one WestPlay running in this Windows session: two would both drive the game's bridge (taking
+/// Being the one TruckPlay running in this Windows session: two would both drive the game's bridge (taking
 /// turns at its typed-key queue, which has room for one reader, and flipping the game between their frames).
-/// Held for as long as the app runs; a WestPlay that's killed lets go with its process.
+/// Held for as long as the app runs; a TruckPlay that's killed lets go with its process.
 pub struct Instance(windows::Win32::Foundation::HANDLE);
 
 // SAFETY: a handle to a named mutex, only ever closed (once, as it goes), from whichever thread.
 unsafe impl Send for Instance {}
 
 impl Instance {
-    /// Claims being the one WestPlay, or `None` if another is running.
+    /// Claims being the one TruckPlay, or `None` if another is running.
     pub fn claim() -> Option<Self> {
-        Self::claim_named(windows::core::w!(r"Local\WestPlay.Instance"))
+        Self::claim_named(windows::core::w!(r"Local\TruckPlay.Instance"))
+    }
+
+    /// Claims the old name's too, so a copy from when TruckPlay was called WestPlay never runs beside this one: both would
+    /// take the game's screen, and the same data. `None`: one is running, and the player is told.
+    pub fn claim_old() -> Option<Self> {
+        let old = Self::claim_named(windows::core::w!(r"Local\WestPlay.Instance"));
+        if old.is_none() {
+            say(windows::core::w!(
+                "An older copy (or WestPlay) is still running. Close it first: look by the clock for its icon, right-click it and choose Quit. Then start TruckPlay again."
+            ));
+        }
+        old
     }
 
     fn claim_named(name: windows::core::PCWSTR) -> Option<Self> {
@@ -1859,15 +2260,55 @@ impl Drop for Instance {
     }
 }
 
-/// Tells the player WestPlay is already running (a second one was started), in a message box.
+/// The name of the event a second TruckPlay sets, for the one running to bring its window up.
+const SHOW_EVENT: windows::core::PCWSTR = windows::core::w!(r"Local\TruckPlay.Show");
+
+/// Calls `show` each time another TruckPlay is started while this one runs ([`tell_already_running`]).
+pub fn when_started_again(show: impl Fn() + Send + 'static) {
+    use windows::Win32::Foundation::WAIT_OBJECT_0;
+    use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+    std::thread::spawn(move || {
+        // SAFETY: an event of this process's own, reset as it's waited for, alive as long as this thread.
+        let Ok(event) = (unsafe { CreateEventW(None, false, false, SHOW_EVENT) }) else { return };
+        // SAFETY: as above.
+        while unsafe { WaitForSingleObject(event, INFINITE) } == WAIT_OBJECT_0 {
+            show();
+        }
+    });
+}
+
+/// Has the TruckPlay already running bring its window up; if it can't be asked, tells the player so in a message box.
 pub fn tell_already_running() {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+    use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+    // SAFETY: the running TruckPlay's event, opened, set and closed once; it may come to the front as this one, just
+    // started by the player, may.
+    let asked = unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        OpenEventW(EVENT_MODIFY_STATE, false, SHOW_EVENT).is_ok_and(|event| {
+            let set = SetEvent(event).is_ok();
+            let _ = CloseHandle(event);
+            set
+        })
+    };
+    if !asked {
+        say_already_running();
+    }
+}
+
+fn say_already_running() {
+    say(windows::core::w!("TruckPlay is already running. Find it in the taskbar or the notification area."));
+}
+
+fn say(words: windows::core::PCWSTR) {
     use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
-    // SAFETY: a message box with static strings, no owner window.
+    // SAFETY: a message box with static strings (each `w!`'s), no owner window.
     unsafe {
         MessageBoxW(
             None,
-            windows::core::w!("WestPlay is already running. Find it in the taskbar or the notification area."),
-            windows::core::w!("WestPlay"),
+            words,
+            windows::core::w!("TruckPlay"),
             MB_OK | MB_ICONINFORMATION,
         );
     }
@@ -1896,7 +2337,7 @@ fn log_startup(bridge: &BridgeMapping, pipeline: Option<&Pipeline>, screen_frame
         (pipeline.is_some_and(|p| p.capture.frames.load(Ordering::Relaxed) > 0), "host: first frame captured"),
         (
             plugin.screen_frame.load(Ordering::Relaxed) != screen_frame_before,
-            "game: drawing WestPlay on the truck's screen",
+            "game: drawing TruckPlay on the truck's screen",
         ),
     ];
     for (reached, stage) in stages {
@@ -1956,9 +2397,25 @@ fn is_shown(game: u32) -> bool {
 }
 
 /// Whether the process `game` (its pid) runs as administrator (elevated), as Task Manager's "Elevated" says: then
-/// Windows keeps WestPlay out of it, and the game's route, guidance and weather can't be read. WestPlay doesn't
+/// Windows keeps TruckPlay out of it, and the game's route, guidance and weather can't be read. TruckPlay doesn't
 /// work with a game run that way (owner 2026-10-28: nothing that reaches into an elevated game); the player is
-/// told. A token WestPlay isn't let read counts as elevated: it's kept out all the same.
+/// told. A token TruckPlay isn't let read counts as elevated: it's kept out all the same. Kept out is what counts: a game
+/// whose memory TruckPlay may read isn't said to be (TruckPlay may run as administrator too, or a program guarding the game
+/// only its token).
+fn keeps_us_out(game: u32) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
+    // SAFETY: a handle opened as the route's reader opens it (route.rs), and closed once.
+    unsafe {
+        if let Ok(process) = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, game) {
+            let _ = CloseHandle(process);
+            return false;
+        }
+    }
+    is_elevated(game)
+}
+
+/// Whether the process runs elevated, its token read (one that can't be: elevated).
 fn is_elevated(game: u32) -> bool {
     use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, HANDLE};
     use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
@@ -2041,11 +2498,65 @@ fn has_module(pid: u32, names: &[&str]) -> bool {
 
 /// How often the players around the player under TruckersMP may go to the page.
 const NEARBY_POST_EVERY: Duration = Duration::from_millis(33);
+/// Whether the plugin's game still runs (its process there): what it left behind isn't news.
+fn plugin_runs(plugin: &truckplay_shared::PluginBlock) -> bool {
+    webview::runs(plugin.pid.load(Ordering::Relaxed))
+}
+
+/// How often a resting page (`light::calm`) is told the telemetry, but for what wakes it.
+const CALM_TOLD_EVERY: Duration = Duration::from_millis(250);
+/// And with the player in another window (`focus`).
+const AWAY_TOLD_EVERY: Duration = Duration::from_secs(1);
+/// How often it's looked at which players' pages are drawn, and how long YouTube's word that it plays (every second) stands.
+const DRAWN_LOOK_EVERY: Duration = Duration::from_millis(250);
+const HEARD_LATELY: Duration = Duration::from_secs(8);
+/// The player in another window for this long: the cab's page gives back memory.
+const GIVES_BACK_AFTER: Duration = Duration::from_secs(60);
+/// How often the page is told how the truck is, at most.
+const VEHICLE_POST_EVERY: Duration = Duration::from_secs(1);
+/// The cab's screen undrawn for this many game frames: nobody sees it.
+const UNSEEN_FRAMES: u64 = 30;
+
+/// Whether the cab's screen can be seen: the game's window shows, and the screen was drawn within the last frames. One
+/// never drawn yet (`drawn` 0) counts as seen: nothing tells it isn't.
+fn is_watched(shown: bool, drawn: u64, frame: u64) -> bool {
+    shown && (drawn == 0 || frame.saturating_sub(drawn) <= UNSEEN_FRAMES)
+}
+
+/// `{"type":"strain","on":true}`: the game is short of frames, the page draws its map less often.
+fn strain_message(on: bool) -> String {
+    serde_json::json!({ "type": "strain", "on": on }).to_string()
+}
+
+/// `{"type":"happened","kind":"delivered","amount":…,…}` for the page, of what the game said happened; `None` for a
+/// kind not known.
+fn happened_message(happened: &Happened, game: Option<Kind>) -> Option<String> {
+    let kind = match happened.kind {
+        truckplay_shared::HAPPENED_DELIVERED => "delivered",
+        truckplay_shared::HAPPENED_CANCELLED => "cancelled",
+        truckplay_shared::HAPPENED_FINED => "fined",
+        truckplay_shared::HAPPENED_TOLL => "toll",
+        _ => return None,
+    };
+    Some(
+        serde_json::json!({
+            "type": "happened",
+            "kind": kind,
+            "game": game,
+            "amount": happened.amount,
+            "distance": happened.distance,
+            "xp": happened.xp,
+            "damage": happened.damage,
+            "offence": happened.offence.as_str(),
+        })
+        .to_string(),
+    )
+}
 
 /// `{"type":"nearby","server":…,"local":…,"players":[[id, x, z, heading], …]}`: TruckersMP's players around
 /// the player (`server` its game server's id, `local` the player's own number; `null` for none: not under
 /// TruckersMP, or its SDK not answering).
-fn nearby_message(nearby: Option<&westplay_shared::Nearby>) -> String {
+fn nearby_message(nearby: Option<&truckplay_shared::Nearby>) -> String {
     match nearby {
         None => serde_json::json!({ "type": "nearby", "server": null, "local": null, "players": [] }).to_string(),
         Some(nearby) => serde_json::json!({
@@ -2070,7 +2581,7 @@ fn cursor_message(host: bool) -> String {
 /// `{"type":"truckersmp","on":…,"game":"ets2"}`: whether the game runs under TruckersMP (the page shows its other
 /// players), and which game it is (`ets2`, `ats`; `null` while the plugin hasn't said): only that game's servers
 /// are the player's.
-fn truckersmp_message(on: bool, game: Option<westplay_setup::game::Kind>) -> String {
+fn truckersmp_message(on: bool, game: Option<truckplay_setup::game::Kind>) -> String {
     serde_json::json!({ "type": "truckersmp", "on": on, "game": game }).to_string()
 }
 
@@ -2081,7 +2592,7 @@ fn game_message(running: bool) -> String {
 }
 
 /// `{"type":"routeStops","id":…,"stops":[…]}`: the player's stops along the route `id`, by the index of
-/// their map node in it (ascending): the game's waypoints (`waypoints`, map node uids) but those WestPlay put
+/// their map node in it (ascending): the game's waypoints (`waypoints`, map node uids) but those TruckPlay put
 /// in to hold a route it handed over (`hidden`), and but the destination (off a job, the game keeps it as the
 /// last waypoint: seen 2026-10-21, at the route's last node). A waypoint not on the route is left out.
 fn stops_message(id: Option<u32>, route: Option<&[u64]>, waypoints: &[u64], hidden: &[u64]) -> String {
@@ -2093,14 +2604,18 @@ fn stops_message(id: Option<u32>, route: Option<&[u64]>, waypoints: &[u64], hidd
         .collect();
     stops.sort_unstable();
     stops.dedup();
-    serde_json::json!({ "type": "routeStops", "id": id, "stops": stops }).to_string()
+    // Each stop's map node, and the route's last, to set the route again without one of them.
+    let uid = |at: usize| route.and_then(|route| route.get(at)).map(|uid| format!("{uid:x}"));
+    let nodes: Vec<_> = stops.iter().map(|&at| uid(at)).collect();
+    let end = route.and_then(|route| route.iter().rev().find(|&&uid| uid != 0)).map(|uid| format!("{uid:x}"));
+    serde_json::json!({ "type": "routeStops", "id": id, "stops": stops, "nodes": nodes, "end": end }).to_string()
 }
 
 /// The most presses of a keybind the page is told of at once.
 const MOST_KEYBIND_PRESSES: u32 = 10;
 
 /// `{"type":"keybind","action":"volumeUp"|"volumeDown"|"playPause"|"nextTrack"|"previousTrack"|"brightnessDown"|
-/// "brightnessUp"}`: the player pressed a keybind in the game, or `held` a volume key (`KEYBIND_HOLD_MS`): Volume
+/// "brightnessUp"|"assistant"|"clusterView"}`: the player pressed a keybind in the game, or `held` a volume key (`KEYBIND_HOLD_MS`): Volume
 /// up's the next song, Volume down's the one before.
 fn keybind_message(keybind: Keybind, held: bool) -> String {
     let action = match (keybind, held) {
@@ -2111,6 +2626,8 @@ fn keybind_message(keybind: Keybind, held: bool) -> String {
         (Keybind::PlayPause, _) => "playPause",
         (Keybind::BrightnessDown, _) => "brightnessDown",
         (Keybind::BrightnessUp, _) => "brightnessUp",
+        (Keybind::Assistant, _) => "assistant",
+        (Keybind::ClusterView, _) => "clusterView",
     };
     serde_json::json!({ "type": "keybind", "action": action }).to_string()
 }
@@ -2191,6 +2708,25 @@ fn start_music_player<'a>(
         }
     }
     music_player.as_ref()
+}
+
+/// The radio's player, started as the page first plays a station, or `None` if it couldn't start.
+fn start_radio<'a>(
+    radio: &'a mut Option<radio::Radio>,
+    stage: &Stage,
+    config: &Config,
+) -> Option<&'a radio::Radio> {
+    if radio.is_none() {
+        let user_data = config.data_dir.join("webview2");
+        match radio::Radio::start(stage, config.width, config.height, &user_data) {
+            Ok(started) => {
+                log!("[radio] opened");
+                *radio = Some(started)
+            }
+            Err(e) => startup::mark(&format!("host: the radio couldn't start: {e}")),
+        }
+    }
+    radio.as_ref()
 }
 
 /// Safari's browser, started as the page first asks something of it (on a profile of its own: `webview2-safari`),
@@ -2282,31 +2818,39 @@ fn game_adapter(bridge: &BridgeMapping) -> Option<LUID> {
     (luid.LowPart != 0 || luid.HighPart != 0).then_some(luid)
 }
 
-/// The page where the screen the game draws WestPlay on has it (`layout`, the bridge's `screen_layout`, 0 until one has
-/// been drawn: as it was), in `truck` (a bus's Gps part its glass: `westplay_shared::page_place`), if that's not where
+/// The next shared texture's number, this process's: never one the last run of the host had (the cab moved to another
+/// graphics card, its browser gone), or the plugin keeps the old texture open, its last picture frozen on the truck.
+fn next_generation() -> u32 {
+    static MADE: AtomicU32 = AtomicU32::new(0);
+    let made = MADE.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    ((std::process::id() & 0x00ff_ffff) << 8) | (made & 0xff)
+}
+
+/// The page where the screen the game draws TruckPlay on has it (`layout`, the bridge's `screen_layout`, 0 until one has
+/// been drawn: as it was), in `truck` (a bus's Gps part its glass: `truckplay_shared::page_place`), if that's not where
 /// it is (`placed`): the stage's page, the cab's page laid out at its size, the pointer within it.
 fn place_page(
     layout: u32,
     truck: Option<&TruckInfo>,
-    placed: &mut westplay_shared::PagePlace,
+    placed: &mut truckplay_shared::PagePlace,
     stage: &Stage,
     webview: &OffscreenWebView,
     pointer: &mut Pointer,
 ) {
     let Some(index) = (layout as usize).checked_sub(1) else { return };
-    let place = westplay_shared::page_place(index, truck.map_or("", |truck| truck.id.as_str()));
+    let place = truckplay_shared::page_place(index, truck.map_or("", |truck| truck.id.as_str()));
     if place == *placed {
         return;
     }
     *placed = place;
-    let westplay_shared::PagePlace { left, top, width, rows, height } = place;
+    let truckplay_shared::PagePlace { left, top, width, rows, height } = place;
     log!("the page laid out {width}x{height}, shown in the frame's {width}x{rows} from ({left}, {top})");
     let _ = stage.set_page_place(place);
     let _ = webview.place(0.0, 0.0, width, height);
     pointer.set_size(width, height);
 }
 
-/// `{"type":"screen","layout":"scania-2025"}`: which kind of screen the game draws WestPlay on, from the
+/// `{"type":"screen","layout":"scania-2025"}`: which kind of screen the game draws TruckPlay on, from the
 /// bridge's `screen_layout` (`null` until a screen has been drawn).
 fn screen_message(layout: u32) -> String {
     let id = (layout as usize).checked_sub(1).and_then(|index| screen_layouts().get(index)).map(|l| l.id);
@@ -2319,6 +2863,8 @@ fn settings_message(settings: &settings::Settings) -> String {
     serde_json::json!({
         "type": "settings",
         "truckStrip": settings.screen.truck_strip,
+        "zoom": settings.screen.zoom,
+        "cursorSize": settings.screen.cursor_size,
         "wallpaper": settings.look.wallpaper,
         "iconSet": settings.look.icon_set,
         "iconStyle": settings.look.icon_style,
@@ -2326,6 +2872,21 @@ fn settings_message(settings: &settings::Settings) -> String {
         "equalizerCustom": settings.sound.custom,
         "buildings": settings.map.buildings,
         "roads": settings.map.roads,
+        "light": settings.graphics.light,
+        // What the PC has to spare (`pc`).
+        "roomy": pc::has_memory(),
+        "strongGraphics": pc::has_strong_graphics(),
+        "mapSharpness": settings.graphics.map_sharpness,
+        "fps": settings.graphics.fps,
+        "volumeStep": settings.options.step(),
+        "rest": settings.options.rest,
+        "cluster": settings.options.cluster.on,
+        "clusterView": settings.options.cluster.view,
+        "clusterTheme": settings.options.cluster.theme,
+        "clusterColor": settings.options.cluster.color,
+        "clusterNotices": settings.options.cluster.notices,
+        "clusterBlind": settings.options.cluster.blind,
+        "units": settings.options.units,
         "language": settings.language.as_ref().map(|code| code.as_str()),
     })
     .to_string()
@@ -2339,7 +2900,7 @@ fn customize_list_message(customizations: &customize::Customizations) -> String 
     message.to_string()
 }
 
-/// How many times the cab's WebView is started before WestPlay's engine gives up, and the pause between.
+/// How many times the cab's WebView is started before TruckPlay's engine gives up, and the pause between.
 const CAB_TRIES: u32 = 3;
 const CAB_RETRY_AFTER: Duration = Duration::from_secs(2);
 /// After "invalid state" (another process's browser of the cab's profile still running): how many times, and the
@@ -2350,8 +2911,8 @@ const CAB_INVALID_STATE_WAIT: Duration = Duration::from_secs(3);
 /// The cab's WebView, started again after a failure ([`CAB_TRIES`]), each failure logged: WebView2's browser can take
 /// too long to start once (a player's ended "This operation returned because the timeout period expired", 0x800705B4,
 /// 2026-11-11). "Invalid state" ([`webview::invalid_state`]) is a browser of the cab's profile still running with
-/// other options, which starting again can't change while it runs; at WestPlay's start it's another process's (the
-/// WestPlay the installer closed, its browser not gone yet: a player's engine stopped there 37 ms in, and with it the
+/// other options, which starting again can't change while it runs; at TruckPlay's start it's another process's (the
+/// TruckPlay the installer closed, its browser not gone yet: a player's engine stopped there 37 ms in, and with it the
 /// maps the installation was to prepare, 2026-11-16), so it's waited out ([`CAB_TRIES_AFTER_INVALID_STATE`]).
 fn cab_webview(stage: &Stage, width: u32, height: u32, user_data: &std::path::Path) -> Result<OffscreenWebView, Error> {
     let mut tried = 1;
@@ -2363,6 +2924,8 @@ fn cab_webview(stage: &Stage, width: u32, height: u32, user_data: &std::path::Pa
                     "the cab's browser (WebView2) didn't start (try {tried} of {CAB_TRIES_AFTER_INVALID_STATE}): \
                      {error}; another browser of its profile is still running: waiting for it to go"
                 );
+                // One whose program is gone never goes by itself: ended.
+                webview::end_left_browsers(user_data);
                 std::thread::sleep(CAB_INVALID_STATE_WAIT);
                 tried += 1;
             }
@@ -2393,12 +2956,18 @@ enum PageMessage {
     /// The cab's guidance (the next turn it shows, at which node, and how far), every 30 s while there's a route, for
     /// the log (ui/src/cabin/maps/guidanceLog.ts).
     Guidance { line: String },
-    /// Whether WestPlay is open on the truck's screen: posted as the page loads and whenever it changes.
-    Westplay { open: bool },
+    /// Whether TruckPlay is open on the truck's screen: posted as the page loads and whenever it changes.
+    Truckplay { open: bool },
     /// The wallpaper chosen in the cab's Settings (an id: `wallpapers.ts`), to keep with the settings.
     Wallpaper { id: String },
-    /// The truck's information bar beside WestPlay, kept or not, chosen in the cab's Settings (Appearance).
+    /// The truck's information bar beside TruckPlay, kept or not, chosen in the cab's Settings (Appearance).
     TruckStrip { strip: settings::TruckStrip },
+    /// The screen's zoom and the cursor's size, percent, chosen in the cab's Settings (Appearance).
+    #[serde(rename_all = "camelCase")]
+    ScreenSizes { zoom: f64, cursor_size: f64 },
+    /// How much of the PC TruckPlay may use, chosen after the cab's FPS test (ui/src/shared/performance.ts).
+    #[serde(rename_all = "camelCase")]
+    Performance { light: bool, fps: Option<u32>, map_sharpness: Option<u32> },
     /// The players' tone, set in the cab's Settings (Equalizer): the player's curve (bass, mid and treble, dB
     /// each), and whether it plays (Custom) or the speakers as tuned (Recommended).
     Equalizer {
@@ -2415,6 +2984,28 @@ enum PageMessage {
     Brightness { level: f32 },
     /// Whether what's under the cursor is light (it's drawn dark there: `cursor`).
     CursorLight { light: bool },
+    /// The game's frame rate wanted each second (the FPS test: ui/src/cabin/apps/tools/fpsTest.ts) or not.
+    GameRate { on: bool },
+    /// Nothing happens on the screen, or something does again (ui/src/cabin/state/rest.ts).
+    Calm { on: bool },
+    /// The screen changes, or is done (ui/src/cabin/state/launch.ts).
+    Moving { on: bool },
+    /// What the page says for the instrument cluster (ui/src/cabin/state/cluster.ts).
+    Cluster { told: cluster::Told },
+    /// The instrument cluster turned on or off in the cab's Settings.
+    ClusterOn { on: bool },
+    /// What it shows, and in what colour.
+    ClusterView { view: settings::ClusterView },
+    ClusterTheme { theme: settings::ClusterTheme },
+    ClusterColor { color: settings::ClusterColor },
+    /// Notifications on it.
+    ClusterNotices { on: bool },
+    /// Its warnings of what's in the blind spots.
+    ClusterBlind { on: bool },
+    /// The route's stretch ahead, for the cluster's map: x and z in turn, metres; empty: no route.
+    ClusterRoute { line: Vec<f32> },
+    /// The units chosen in the cab's Settings.
+    Units { units: settings::Units },
     /// Where the cursor may be seen (`cursor::Area`): the CarPlay area, under its black corners.
     CursorArea { area: cursor::Area },
     /// A command for YouTube's player (`youtube`): what to play, where it shows, and so on.
@@ -2427,8 +3018,12 @@ enum PageMessage {
     YoutubeMusic { command: youtube_music::Command },
     /// A command for Player's own player (`player`): what to play from the music folder, its controls.
     Player { command: music_folder::Command },
+    /// The cab's Radio app (`radio`).
+    Radio { command: radio::Command },
     /// What the Safari app asks of its pages (`safari`): a tab shown, loaded, typed into, and so on.
     Safari { command: safari::Command },
+    /// The same of a web app's page, or its sign-in or sign-out (web_apps.rs).
+    WebApp { command: web_apps::Command },
     /// The text field selected on the page, a number that changes with every selection (0: none), for the
     /// player's own keyboard to type into (`typing`).
     Typing { selection: u32 },
@@ -2438,12 +3033,16 @@ enum PageMessage {
     /// The routes to a map node (its uid in hex), or to `also` if a route comes to that last (the other end of the lane
     /// past the place), from where the truck is, to offer before Go (`planner`); `id` comes back with them.
     Routes { id: u32, node: String, also: Option<String> },
+    /// The road nearest a point of the map (metres), to go to (Maps' Choose on map): `{"type":"near"}` comes back.
+    Near { id: u32, x: f32, z: f32 },
     /// Go along the route at `index` of those offered for request `id`: handed to the game's GPS
     /// (`handover`); `{"type":"followed"}` comes back once the game follows it, or won't.
     Follow { id: u32, index: usize },
     /// What stopping at each of these map nodes (uids in hex) would add to the trip the game's route makes
     /// (`planner`); `{"type":"detours"}` comes back with `id`.
     Detours { id: u32, nodes: Vec<String> },
+    /// The voice assistant's ears and voice (`assistant`); its `{"type":"assistant"}` messages come back.
+    Assistant { command: assistant::Command },
 }
 
 /// A route being handed to the game's GPS: the page's request, the hand-over (the route picked and the
@@ -2474,7 +3073,7 @@ enum PageRouteAction {
     End,
 }
 
-impl From<PageRouteAction> for westplay_shared::RouteAction {
+impl From<PageRouteAction> for truckplay_shared::RouteAction {
     fn from(action: PageRouteAction) -> Self {
         match action {
             PageRouteAction::AddStop => Self::AddStop,
@@ -2484,9 +3083,9 @@ impl From<PageRouteAction> for westplay_shared::RouteAction {
     }
 }
 
-/// `{"type":"westplay","open":true}`: open (or close) WestPlay on the truck's screen.
-fn westplay_message(open: bool) -> String {
-    serde_json::json!({ "type": "westplay", "open": open }).to_string()
+/// `{"type":"truckplay","open":true}`: open (or close) TruckPlay on the truck's screen.
+fn truckplay_message(open: bool) -> String {
+    serde_json::json!({ "type": "truckplay", "open": open }).to_string()
 }
 
 fn parse_page_message(message: &str) -> Option<PageMessage> {
@@ -2495,7 +3094,7 @@ fn parse_page_message(message: &str) -> Option<PageMessage> {
 
 /// What the player's latest save says, for the page: `{"type":"garages","owned":["calais",...],
 /// "headquarters":"calais"}` (the cities whose garages they own, and their headquarters', `null` if none),
-/// `{"type":"mapBlock","hvt":true,"language":"tr_tr"}` (they play on a map by HVT, which WestPlay
+/// `{"type":"mapBlock","hvt":true,"language":"tr_tr"}` (they play on a map by HVT, which TruckPlay
 /// doesn't allow, and the game's language to say so in), `{"type":"timeZones","on":true}` (their profile has
 /// the game's time zones on: the clock is the time where the truck is), and `{"type":"units","mph":true}` (its
 /// units are miles and mph; `null`: its options don't say).
@@ -2617,10 +3216,11 @@ mod tests {
     fn a_game_run_normally_isnt_elevated() {
         use windows::Win32::System::Threading::GetCurrentProcessId;
         assert!(!super::is_elevated(0));
-        // This test, run as the player runs WestPlay (not as administrator): not elevated.
+        // This test, run as the player runs TruckPlay (not as administrator): not elevated.
         // SAFETY: a plain query.
         let this = unsafe { GetCurrentProcessId() };
         assert!(!super::is_elevated(this));
+        assert!(!super::keeps_us_out(this) && !super::keeps_us_out(0));
     }
 
     /// Every process on this PC, elevated or not, for a look by eye (`--ignored --nocapture`): the system's own
@@ -2688,14 +3288,14 @@ mod tests {
     }
 
     #[test]
-    fn the_players_stops_are_the_waypoints_but_westplays_and_the_destination() {
+    fn the_players_stops_are_the_waypoints_but_truckplays_and_the_destination() {
         let route = [10, 11, 12, 13, 14, 15];
-        // The game's: a stop at 13, WestPlay's own at 11, another stop at 12, the destination at 15, one off
+        // The game's: a stop at 13, TruckPlay's own at 11, another stop at 12, the destination at 15, one off
         // the route.
         let message = super::stops_message(Some(7), Some(&route), &[13, 11, 12, 15, 99], &[11]);
-        assert_eq!(message, r#"{"id":7,"stops":[2,3],"type":"routeStops"}"#);
+        assert_eq!(message, r#"{"end":"f","id":7,"nodes":["c","d"],"stops":[2,3],"type":"routeStops"}"#);
         // No route: none.
-        assert_eq!(super::stops_message(None, None, &[13], &[]), r#"{"id":null,"stops":[],"type":"routeStops"}"#);
+        assert_eq!(super::stops_message(None, None, &[13], &[]), r#"{"end":null,"id":null,"nodes":[],"stops":[],"type":"routeStops"}"#);
     }
 
     #[test]
@@ -2708,10 +3308,10 @@ mod tests {
             Some(PageMessage::Startup { stage: "power splash".into() })
         );
         assert_eq!(
-            parse_page_message(r#"{"type":"westplay","open":false}"#),
-            Some(PageMessage::Westplay { open: false })
+            parse_page_message(r#"{"type":"truckplay","open":false}"#),
+            Some(PageMessage::Truckplay { open: false })
         );
-        assert_eq!(parse_page_message(r#"{"type":"westplay"}"#), None);
+        assert_eq!(parse_page_message(r#"{"type":"truckplay"}"#), None);
         assert_eq!(
             parse_page_message(r#"{"type":"brightness","level":0.4}"#),
             Some(PageMessage::Brightness { level: 0.4 })
@@ -2725,6 +3325,14 @@ mod tests {
             Some(PageMessage::TruckStrip { strip: crate::settings::TruckStrip::Off })
         );
         assert_eq!(parse_page_message(r#"{"type":"truckStrip","strip":"sideways"}"#), None);
+        assert_eq!(
+            parse_page_message(r#"{"type":"screenSizes","zoom":125,"cursorSize":150}"#),
+            Some(PageMessage::ScreenSizes { zoom: 125.0, cursor_size: 150.0 })
+        );
+        assert_eq!(
+            parse_page_message(r#"{"type":"performance","light":true,"fps":30,"mapSharpness":null}"#),
+            Some(PageMessage::Performance { light: true, fps: Some(30), map_sharpness: None })
+        );
         assert_eq!(
             parse_page_message(r#"{"type":"equalizer","bass":-3,"mid":0,"treble":2,"custom":true}"#),
             Some(PageMessage::Equalizer {
@@ -2764,6 +3372,10 @@ mod tests {
         );
         assert_eq!(parse_page_message(r#"{"type":"route","id":5,"action":"teleport"}"#), None);
         assert_eq!(
+            parse_page_message(r#"{"type":"near","id":6,"x":-120.5,"z":88}"#),
+            Some(PageMessage::Near { id: 6, x: -120.5, z: 88.0 })
+        );
+        assert_eq!(
             parse_page_message(r#"{"type":"typing","selection":3}"#),
             Some(PageMessage::Typing { selection: 3 })
         );
@@ -2776,9 +3388,9 @@ mod tests {
     }
 
     #[test]
-    fn only_one_westplay_claims_the_session() {
-        // A name of the test's own (a WestPlay may be running on this PC).
-        let name = windows::core::w!(r"Local\WestPlay.Instance.Test");
+    fn only_one_truckplay_claims_the_session() {
+        // A name of the test's own (a TruckPlay may be running on this PC).
+        let name = windows::core::w!(r"Local\TruckPlay.Instance.Test");
         let first = super::Instance::claim_named(name).expect("the first claims it");
         assert!(super::Instance::claim_named(name).is_none(), "a second must not");
         drop(first);
@@ -2787,7 +3399,7 @@ mod tests {
 
     #[test]
     fn tells_the_page_truckersmps_players_around_the_player() {
-        use westplay_shared::{Nearby, NearbyPlayer};
+        use truckplay_shared::{Nearby, NearbyPlayer};
         let mut nearby = Nearby { frame: 9, server: 4, local: 113, count: 1, ..Nearby::default() };
         nearby.players[0] = NearbyPlayer { id: 7, heading: 0.25, x: -6175.5, z: 2139.0 };
         assert_eq!(
@@ -2845,7 +3457,7 @@ mod tests {
         assert_eq!(request.take(), None);
         request.request(false);
         assert_eq!(request.take(), Some(false));
-        assert_eq!(super::westplay_message(true), r#"{"open":true,"type":"westplay"}"#);
+        assert_eq!(super::truckplay_message(true), r#"{"open":true,"type":"truckplay"}"#);
     }
 
     #[test]
@@ -2875,12 +3487,12 @@ mod tests {
     }
 
     #[test]
-    fn reports_whether_westplay_is_open_to_the_companion() {
-        let status = super::Status { westplay_open: Some(false), ..Default::default() };
+    fn reports_whether_truckplay_is_open_to_the_companion() {
+        let status = super::Status { truckplay_open: Some(false), ..Default::default() };
         let json = serde_json::to_value(&status).unwrap();
-        assert_eq!(json["westplayOpen"], serde_json::json!(false));
+        assert_eq!(json["truckplayOpen"], serde_json::json!(false));
         let unknown = serde_json::to_value(super::Status::default()).unwrap();
-        assert_eq!(unknown["westplayOpen"], serde_json::Value::Null);
+        assert_eq!(unknown["truckplayOpen"], serde_json::Value::Null);
     }
 
     #[test]
@@ -2892,6 +3504,8 @@ mod tests {
             serde_json::json!({
                 "type": "settings",
                 "truckStrip": "auto",
+                "zoom": 100,
+                "cursorSize": 100,
                 "wallpaper": null,
                 "iconSet": null,
                 "iconStyle": "auto",
@@ -2899,6 +3513,20 @@ mod tests {
                 "equalizerCustom": false,
                 "buildings": true,
                 "roads": true,
+                "light": true,
+                "roomy": crate::pc::has_memory(),
+                "strongGraphics": crate::pc::has_strong_graphics(),
+                "mapSharpness": null,
+                "fps": null,
+                "volumeStep": 5,
+                "rest": true,
+                "cluster": true,
+                "clusterView": "map",
+                "clusterTheme": "truckplay",
+                "clusterColor": "auto",
+                "clusterNotices": true,
+                "clusterBlind": true,
+                "units": "auto",
                 "language": null,
             })
         );
@@ -2936,15 +3564,18 @@ mod tests {
                     crate::customize::Icon { light: None, dark: Some("icons/Retro/youtube-music.dark.png".into()) },
                 )]
                 .into(),
+                written: 7,
             }],
+            app_icons: [("twitch".to_owned(), 9)].into(),
         };
         let message: serde_json::Value = serde_json::from_str(&super::customize_list_message(&customizations)).unwrap();
         assert_eq!(
             message,
             serde_json::json!({
                 "type": "customize",
+                "appIcons": { "twitch": 9 },
                 "wallpapers": [{ "id": "custom:Dusk", "name": "Dusk", "dark": "wallpapers/Dusk.dark.jpg", "light": null }],
-                "iconSets": [{ "name": "Retro", "icons": { "youtubeMusic": { "light": null, "dark": "icons/Retro/youtube-music.dark.png" } } }],
+                "iconSets": [{ "name": "Retro", "icons": { "youtubeMusic": { "light": null, "dark": "icons/Retro/youtube-music.dark.png" } }, "written": 7 }],
             })
         );
     }
@@ -2952,7 +3583,7 @@ mod tests {
     #[test]
     fn player_messages_list_the_owned_garages_and_a_blocked_map() {
         let player = crate::player::Player {
-            garages: westplay_mapdata::save::Garages {
+            garages: truckplay_mapdata::save::Garages {
                 owned: ["calais".to_owned(), "dover".to_owned()].into(),
                 headquarters: Some("calais".into()),
             },
@@ -2993,7 +3624,7 @@ mod tests {
     #[test]
     fn route_messages_carry_the_nodes_and_the_progress() {
         use crate::route::{RouteNode, RouteUpdate};
-        use westplay_mapdata::junctions::{Maneuver, Turn};
+        use truckplay_mapdata::junctions::{Maneuver, Turn};
         let node = RouteNode { position: [1.0, 2.0], height: 3.0, forward: [0.0, -1.0], uid: 7, distance_left: 1500.0 };
         assert_eq!(
             super::route_message_for(&RouteUpdate::Route { id: 5, nodes: vec![node], waypoints: vec![] }),
@@ -3018,7 +3649,7 @@ mod tests {
     #[test]
     fn the_routes_offered_carry_what_the_game_route_is_drawn_from() {
         use crate::route::{OfferedWays, RouteUpdate};
-        use westplay_mapdata::junctions::{Junction, Ways};
+        use truckplay_mapdata::junctions::{Junction, Ways};
         let junction = Junction { span: 0, path: vec![[1.0, 2.0], [3.0, 4.0]], maneuver: None };
         let ways = Ways { junctions: vec![junction], shifts: vec![(1, 6.504)], forward: vec![[0.0, -1.0], [1.0, 0.0]] };
         let route = OfferedWays { nodes: vec![[1.0, 2.0], [3.0, 4.0]], ways };
@@ -3026,6 +3657,44 @@ mod tests {
             super::route_message_for(&RouteUpdate::Offered { id: 7, index: 1, route }),
             r#"{"id":7,"index":1,"nodes":[[1.0,2.0,0.0,-1.0],[3.0,4.0,1.0,0.0]],"paths":[[0,[[1.0,2.0],[3.0,4.0]]]],"shifts":[[1,6.5]],"type":"offeredWays"}"#
         );
+    }
+
+    #[test]
+    fn the_screen_is_watched_while_the_game_draws_it() {
+        // The game's not told of a drawing yet, or drew it a moment ago: watched.
+        assert!(super::is_watched(true, 0, 5000));
+        assert!(super::is_watched(true, 4990, 5000));
+        // A plugin's frame a little behind the screen's isn't long ago.
+        assert!(super::is_watched(true, 5001, 5000));
+        assert!(!super::is_watched(true, 4000, 5000));
+        assert!(!super::is_watched(false, 4999, 5000));
+    }
+
+    #[test]
+    fn what_happened_is_told_by_its_kind() {
+        let delivered = truckplay_shared::Happened {
+            kind: truckplay_shared::HAPPENED_DELIVERED,
+            amount: 12_340,
+            distance: 640.0,
+            xp: 900,
+            ..Default::default()
+        };
+        let message = super::happened_message(&delivered, None).unwrap();
+        let message: serde_json::Value = serde_json::from_str(&message).unwrap();
+        assert_eq!(
+            message,
+            serde_json::json!({
+                "type": "happened", "kind": "delivered", "game": null, "amount": 12340, "distance": 640.0,
+                "xp": 900, "damage": 0.0, "offence": ""
+            })
+        );
+        assert_eq!(super::happened_message(&truckplay_shared::Happened { kind: 99, ..delivered }, None), None);
+        assert_eq!(
+            parse_page_message(r#"{"type":"gameRate","on":true}"#),
+            Some(PageMessage::GameRate { on: true })
+        );
+        assert_eq!(parse_page_message(r#"{"type":"calm","on":true}"#), Some(PageMessage::Calm { on: true }));
+        assert_eq!(super::strain_message(true), r#"{"on":true,"type":"strain"}"#);
     }
 
     #[test]

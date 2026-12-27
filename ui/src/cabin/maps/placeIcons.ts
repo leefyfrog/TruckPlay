@@ -5,7 +5,7 @@ import type { Appearance } from '../state/appearance'
  * Maps: a round badge in the category's colour with a white glyph (dark on a light badge), lifted off the
  * map by a soft shadow, and its name beside it in the same colour: its own (a dealer's brand, a company, a
  * port), or else what it is (the game's map legend, in the player's language). Transit and parking are rounded squares, as there: ferry ports, train terminals, truck
- * parks. Drawn here, in WestPlay's own shapes and type, at the screen's pixel ratio, when the map first asks
+ * parks. Drawn here, in TruckPlay's own shapes and type, at the screen's pixel ratio, when the map first asks
  * for them; drawn again when the appearance changes (the names' colours follow it).
  */
 
@@ -87,7 +87,7 @@ const SQUARE_CORNER = 0.26
 const GLYPH_COLOURS: Partial<Record<PlaceKind, string>> = { dealer: '#2a2208' }
 
 /** Behind names, so they read over roads: the map's ground (style.ts). */
-const HALOS: Record<Appearance, string> = { light: 'rgb(244 241 235 / 0.92)', dark: 'rgb(55 77 100 / 0.92)' }
+const HALOS: Record<Appearance, string> = { light: 'rgb(235 242 231 / 0.92)', dark: 'rgb(10 28 36 / 0.92)' }
 
 /** The image name for a place of `kind`, named `name` or not. */
 export function placeIconName(kind: PlaceKind, name?: string): string {

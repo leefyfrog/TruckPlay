@@ -18,7 +18,8 @@
 //! The grid holds its cells in blocks, only where something is ([`SeaGrid`]): a map whose parts lie far apart
 //! (1,561 x 1,389 km in a player's log) is billions of cells, nearly all of them the open sea between.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
+use crate::fast::HashMap;
 
 use crate::geometry::Point;
 use crate::world_picture::WorldPicture;
@@ -786,7 +787,7 @@ fn trace_land(grid: &SeaGrid, tolerance: f32, carried_on: bool, progress: &mut d
     // Land strength at each cell's centre (how many of the 3 × 3 around it are land), with a ring of sea around it
     // all so every outline closes: at field point (fx, fy), the cell (fx − pad, fy − pad).
     let (pad, w, h) = (pad as isize, w as isize, h as isize);
-    let mut links = Links::new();
+    let mut links = Links::default();
     let blocks = grid.slots.len();
     for block in 0..blocks {
         if block % (blocks / 100).max(1) == 0 {
@@ -861,7 +862,7 @@ type Links = HashMap<Edge, (Edge, Point)>;
 /// wind opposite ways.
 pub(crate) fn trace<T: Copy + Into<f32>>(field: &[T], w: usize, h: usize, level: f32) -> Vec<Vec<Point>> {
     let value = |x: usize, y: usize| field[y * w + x].into();
-    let mut links = Links::new();
+    let mut links = Links::default();
     for y in 0..h - 1 {
         for x in 0..w - 1 {
             // Corners clockwise from the top left.

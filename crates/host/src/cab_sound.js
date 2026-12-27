@@ -1,9 +1,9 @@
-// WestPlay: the truck's own speakers, for a page's sound (youtube.js's video, apple_music.js's music): loaded
-// before the page's own script, which makes one with `window.westplayCabSound(media, say)` (`media`: the
+// TruckPlay: the truck's own speakers, for a page's sound (youtube.js's video, apple_music.js's music): loaded
+// before the page's own script, which makes one with `window.truckplayCabSound(media, say)` (`media`: the
 // element its sound comes from now, or none; `say`: its way to the host, for the spectrum it measures) and
 // tells it the speakers, the driver's head and the camera as the host says them. Until there are speakers to
 // play it (and a head to hear them), or a cab's walls to come through, the sound is the page's own.
-window.westplayCabSound = (media, say) => {
+window.truckplayCabSound = (media, say) => {
   // The truck's own speakers: the video's sound split as a car's system splits it (each side's tweeter the
   // highs, its door woofer the rest above the bass, the bass units the bass of both sides), each played from
   // where it sits in the cab, heard from the driver's head (the browser's 3D sound, HRTF). The cab's space
@@ -146,8 +146,24 @@ window.westplayCabSound = (media, say) => {
     }
     for (const [name, value] of Object.entries(values)) listener[name].setTargetAtTime(value, currentTime, 0.03)
   }
+  // Sound from another site that didn't come with its leave (a plain `<audio>` of a file elsewhere, as Apple Music's
+  // previews): the browser plays it, but gives Web Audio only silence for it. Left as the page's own then.
+  const guarded = (video) => {
+    if (sources.has(video)) return false
+    // Nothing to play yet: where its sound will come from isn't known.
+    if (!video.currentSrc && !video.src && !video.srcObject) return true
+    try {
+      const { protocol, origin } = new URL(video.currentSrc || video.src)
+      if (!/^https?:$/.test(protocol) || origin === location.origin) return false
+      // Asked for with leave: whether it was given is known once it has loaded (an element is taken in for good).
+      return video.crossOrigin === null || video.readyState === 0
+    } catch {
+      return false
+    }
+  }
   const wire = () => {
     const video = media()
+    if (video && guarded(video)) return
     // The sound is the page's own until there are speakers to play it (and a head to hear them), a cab's walls
     // to come through, a tone to give it, or its spectrum to measure.
     if (!video || (!audio && !(speakers && head) && !outside && flat() && !spectrumWanted)) return
@@ -251,7 +267,8 @@ window.westplayCabSound = (media, say) => {
       const [x, y, z] = speaker.at
       const panner = keep(
         new PannerNode(context, {
-          panningModel: 'HRTF',
+          // Each 3D speaker is two long filters run all the time: light mode pans it by its side alone.
+          panningModel: window.truckplayLight ? 'equalpower' : 'HRTF',
           distanceModel: 'inverse',
           refDistance: NEAR,
           rolloffFactor: 1,

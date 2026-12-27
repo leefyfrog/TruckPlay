@@ -1,0 +1,32 @@
+/* Over an app that's only for standing still, while driving (DrivingCover.tsx): solid, so nothing of it shows, and
+   beside the sidebar, whose Home button leaves it. */
+.shell .driving-cover {
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 40px;
+  box-sizing: border-box;
+  text-align: center;
+  border-radius: var(--panel-radius);
+  background: var(--apple-background);
+  color: var(--apple-label);
+}
+
+.driving-cover svg {
+  width: 92px;
+  height: 92px;
+  color: var(--apple-label-secondary);
+}
+
+.shell .driving-cover h2 {
+  margin: 14px 0 6px;
+  font-size: calc(32px * min(1.4, var(--text-scale, 1)));
+}
+
+.shell .driving-cover p {
+  margin: 0;
+  font-size: calc(20px * min(1.4, var(--text-scale, 1)));
+  color: var(--apple-label-secondary);
+}

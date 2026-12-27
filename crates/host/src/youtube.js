@@ -26,7 +26,7 @@
   // The way the next request is written (past the last: as YouTube writes it), and whether the last request
   // was written a way (YouTube's own move to a video, from its home page, asks without an attestation and
   // is left as it is, as uBlock leaves it: the video is then asked for again, written the way).
-  let way = 0
+  let way = window.truckplayAds ? WAYS.length : 0
   let rewritten = false
   // The video last asked for written a way; and one to ask for once as YouTube writes it (see the reports below).
   let writtenFor = ''
@@ -145,7 +145,7 @@
   // And any ad slots that come anyway taken out of the player data, wherever it comes from, as uBlock does.
   const AD_KEYS = ['adPlacements', 'adSlots', 'playerAds', 'adBreakHeartbeatParams']
   const strip = (data) => {
-    if (data && typeof data === 'object') {
+    if (!window.truckplayAds && data && typeof data === 'object') {
       for (const key of AD_KEYS) delete data[key]
       if (data.playerResponse) strip(data.playerResponse)
     }
@@ -184,12 +184,12 @@
       inset: 0 !important; width: 100vw !important; height: 100vh !important; left: 0 !important; top: 0 !important;
       object-fit: contain !important; }
     /* Filling a box of another shape (the Dashboard's Now Playing): cropped, no bars. */
-    html.westplay-crop #movie_player video { object-fit: cover !important; }
+    html.truckplay-crop #movie_player video { object-fit: cover !important; }
   `
   const addStyle = () => {
     const parent = document.head || document.documentElement
     if (parent) parent.appendChild(style)
-    else requestAnimationFrame(addStyle)
+    else setTimeout(addStyle, 16)
   }
   addStyle()
 
@@ -557,7 +557,7 @@
   }
 
   // Whether this page is signed in, and the picture for the player, told once it's loaded: nothing else of
-  // the account (WestPlay neither asks nor keeps).
+  // the account (TruckPlay neither asks nor keeps).
   let accountTold = false
   const tellAccount = async () => {
     accountTold = true
@@ -646,7 +646,7 @@
       .filter(Boolean)
 
   // The truck's own speakers (cab_sound.js), playing the video's sound.
-  const cab = window.westplayCabSound(() => document.querySelector('#movie_player video.html5-main-video'), (message) =>
+  const cab = window.truckplayCabSound(() => document.querySelector('#movie_player video.html5-main-video'), (message) =>
     window.chrome?.webview?.postMessage(message),
   )
 
@@ -660,7 +660,7 @@
       return
     }
     if (command.action === 'crop') {
-      document.documentElement.classList.toggle('westplay-crop', command.on)
+      document.documentElement.classList.toggle('truckplay-crop', command.on)
       return
     }
     if (command.action === 'captions') {

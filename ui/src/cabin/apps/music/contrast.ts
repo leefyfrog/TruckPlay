@@ -1,3 +1,4 @@
+import { unseen } from '../../state/stir'
 import { type RefObject, useEffect, useState } from 'react'
 
 /**
@@ -210,6 +211,7 @@ export function useBackdropLight(bar: RefObject<HTMLElement | null>, shown: bool
     let showing = light
     let pending = 0
     const look = () => {
+      if (unseen()) return
       const element = bar.current
       if (!element) return
       const box = element.getBoundingClientRect()
@@ -250,6 +252,7 @@ export function useOverCover(bar: RefObject<HTMLElement | null>, shown: boolean)
   useEffect(() => {
     if (!shown) return
     const look = () => {
+      if (unseen()) return
       const element = bar.current
       if (!element) return
       const box = element.getBoundingClientRect()

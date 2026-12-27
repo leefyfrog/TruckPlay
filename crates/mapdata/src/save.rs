@@ -17,7 +17,8 @@
 //! The binary layout follows SII_Decrypt's decoder (TheLazyTomcat, <https://github.com/TheLazyTomcat/SII_Decrypt>),
 //! learned from, not copied.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
+use crate::fast::HashMap;
 use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -161,7 +162,7 @@ fn binary(data: &[u8]) -> Result<Vec<Unit>, SaveError> {
     if !(1..=3).contains(&version) {
         return Err(SaveError::UnsupportedVersion(version));
     }
-    let mut structures: HashMap<u32, Structure> = HashMap::new();
+    let mut structures: HashMap<u32, Structure> = HashMap::default();
     let mut units = Vec::new();
     loop {
         let block = r.u32()?;
@@ -178,7 +179,7 @@ fn binary(data: &[u8]) -> Result<Vec<Unit>, SaveError> {
                     break;
                 }
                 let field = string(&mut r)?;
-                let mut ordinals = HashMap::new();
+                let mut ordinals = HashMap::default();
                 if kind == ORDINAL {
                     for _ in 0..r.u32()? {
                         let value = r.u32()?;
@@ -335,7 +336,7 @@ fn binary_without_mods(data: &[u8], drop: &dyn Fn(&str) -> bool) -> Result<Optio
     if !(1..=3).contains(&version) {
         return Err(SaveError::UnsupportedVersion(version));
     }
-    let mut structures: HashMap<u32, Structure> = HashMap::new();
+    let mut structures: HashMap<u32, Structure> = HashMap::default();
     loop {
         let block = r.u32()?;
         if block == 0 {
@@ -351,7 +352,7 @@ fn binary_without_mods(data: &[u8], drop: &dyn Fn(&str) -> bool) -> Result<Optio
                     break;
                 }
                 let field = string(&mut r)?;
-                let mut ordinals = HashMap::new();
+                let mut ordinals = HashMap::default();
                 if kind == ORDINAL {
                     for _ in 0..r.u32()? {
                         let value = r.u32()?;
@@ -493,7 +494,7 @@ mod tests {
     #[test]
     fn finds_the_newest_save_of_the_profile_asked_for() {
         // Two profiles' saves: W's newer than Eren's (Eren loaded, not saved since).
-        let root = std::env::temp_dir().join(format!("westplay-latest-of-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("truckplay-latest-of-{}", std::process::id()));
         let documents = root.join("documents");
         let save = |folder: &str, slot: &str| {
             let dir = documents.join("profiles").join(folder).join("save").join(slot);
@@ -559,23 +560,23 @@ mod tests {
         b
     }
 
-    fn westplay(entry: &str) -> bool {
-        entry.split('|').next() == Some("westplay")
+    fn truckplay(entry: &str) -> bool {
+        entry.split('|').next() == Some("truckplay")
     }
 
-    /// A profile without WestPlay's mod is the same profile in everything else, byte for byte where it's
+    /// A profile without TruckPlay's mod is the same profile in everything else, byte for byte where it's
     /// binary; one that doesn't list it is left alone.
     #[test]
     fn takes_a_mod_out_of_a_binary_profile_and_nothing_else() {
         let before = binary_profile(&["promods|ProMods", "westplay|WestPlay", "rta|Real Traffic"]);
-        let after = without_mods(&before, westplay).unwrap().expect("changed");
+        let after = without_mods(&before, truckplay).unwrap().expect("changed");
         assert_eq!(after, binary_profile(&["promods|ProMods", "rta|Real Traffic"]));
         let units = read(&after).unwrap();
         assert_eq!(active_mods(&units), ["promods|ProMods", "rta|Real Traffic"]);
         assert_eq!(units[0].get("cached_experience"), read(&before).unwrap()[0].get("cached_experience"));
-        assert_eq!(without_mods(&after, westplay).unwrap(), None);
-        assert_eq!(without_mods(&binary_profile(&[]), westplay).unwrap(), None);
-        assert_eq!(without_mods(&binary_profile(&["westplay|WestPlay"]), westplay).unwrap(), Some(binary_profile(&[])));
+        assert_eq!(without_mods(&after, truckplay).unwrap(), None);
+        assert_eq!(without_mods(&binary_profile(&[]), truckplay).unwrap(), None);
+        assert_eq!(without_mods(&binary_profile(&["westplay|WestPlay"]), truckplay).unwrap(), Some(binary_profile(&[])));
     }
 
     #[test]
@@ -583,13 +584,13 @@ mod tests {
         let before = "SiiNunit\r\n{\r\nuser_profile : _nameless.1 {\r\n profile_name: Western\r\n active_mods: 3\r\n \
              active_mods[0]: \"promods|ProMods\"\r\n active_mods[1]: \"westplay|WestPlay\"\r\n \
              active_mods[2]: \"rta|Real Traffic\"\r\n cached_experience: 12\r\n}\r\n\r\n}\r\n";
-        let after = String::from_utf8(without_mods(before.as_bytes(), westplay).unwrap().unwrap()).unwrap();
+        let after = String::from_utf8(without_mods(before.as_bytes(), truckplay).unwrap().unwrap()).unwrap();
         assert_eq!(
             after,
             "SiiNunit\r\n{\r\nuser_profile : _nameless.1 {\r\n profile_name: Western\r\n active_mods: 2\r\n \
              active_mods[0]: \"promods|ProMods\"\r\n active_mods[1]: \"rta|Real Traffic\"\r\n cached_experience: 12\r\n}\r\n\r\n}\r\n"
         );
-        assert_eq!(without_mods(after.as_bytes(), westplay).unwrap(), None);
+        assert_eq!(without_mods(after.as_bytes(), truckplay).unwrap(), None);
     }
 
     /// A binary save: a structure `garage` with a token `name`... built as the game writes one.

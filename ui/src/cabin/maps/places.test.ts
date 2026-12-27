@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { type Destination, type DestinationKind, fold, nearestOfKind, ownGarages, searchPlaces } from './places'
+import { type Destination, type DestinationKind, type NamedKind, fold, nearestOfKind, ownGarages, searchPlaces } from './places'
 import { toLngLat } from './projection'
 
-const KINDS: Record<DestinationKind, string> = {
+const KINDS: Record<NamedKind, string> = {
   fuel: 'Fuel',
   service: 'Service',
   garage: 'Garage',

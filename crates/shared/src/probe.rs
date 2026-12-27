@@ -1,4 +1,4 @@
-//! WestPlay's probe (`westplay-probe.exe`, beside the plugin in the game's plugins folder): where the DirectX
+//! TruckPlay's probe (`truckplay-probe.exe`, beside the plugin in the game's plugins folder): where the DirectX
 //! functions the plugin hooks are, found in a process of its own.
 //!
 //! The plugin used to make a throwaway D3D11 device and swap chain inside the game to read them from. Tools that
@@ -12,6 +12,8 @@
 //! between ([`line`], [`parse`]).
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::System::LibraryLoader::{
@@ -21,7 +23,7 @@ use windows::Win32::System::LibraryLoader::{
 use windows::core::{HSTRING, PCWSTR};
 
 /// The probe's file, beside the plugin's.
-pub const FILE_NAME: &str = "westplay-probe.exe";
+pub const FILE_NAME: &str = "truckplay-probe.exe";
 
 /// The functions' slots in their interfaces' vtables (the interfaces' fixed layout): ID3D11Device's, then
 /// ID3D11DeviceContext's, then IDXGISwapChain's and IDXGISwapChain1's.
@@ -147,6 +149,127 @@ pub fn parse(output: &str) -> Result<HashMap<String, Located>, String> {
     }
 }
 
+/// How long the probe may take to say where the functions are (it makes a device: well under a second).
+pub const WAIT: Duration = Duration::from_secs(10);
+
+/// What the probe at `path` prints, run apart from what's beside it ([`apart`]).
+pub fn run(path: &Path) -> Result<String, String> {
+    run_at(&apart(path).unwrap_or(path.to_owned()))
+}
+
+/// The probe copied to a folder of its own and run from there; `None` if it can't be. Beside the plugin it's in the
+/// game's plugins folder, and Windows looks for a program's DLLs in its own folder first: another plugin's `winmm.dll`
+/// (or `dxgi.dll`) there was loaded into the probe, hooked DirectX in it, and the functions it found were that DLL's:
+/// the game's frames were never seen.
+fn apart(probe: &Path) -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("TruckPlay").join("probe");
+    let there = dir.join(probe.file_name()?);
+    let ours = std::fs::read(probe).ok()?;
+    if std::fs::read(&there).ok().as_ref() != Some(&ours) {
+        std::fs::create_dir_all(&dir).ok()?;
+        std::fs::write(&there, &ours).ok()?;
+    }
+    // Nothing else belongs there: a DLL that came to be would be loaded as in the plugins folder.
+    let alone = std::fs::read_dir(&dir).ok()?.flatten().all(|entry| entry.path() == there);
+    alone.then_some(there)
+}
+
+/// What the probe at `path` itself prints, waited for at most [`WAIT`].
+pub fn run_at(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    /// No console window for it (Windows' `CREATE_NO_WINDOW`).
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut child = Command::new(path)
+        // Not the game's folder, searched for DLLs too.
+        .current_dir(path.parent().unwrap_or(Path::new(".")))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("it couldn't start: {e}"))?;
+    let mut stdout = child.stdout.take().ok_or("no output")?;
+    let reading = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stdout.read_to_string(&mut text);
+        text
+    });
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < WAIT => std::thread::sleep(Duration::from_millis(5)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("it took over {} s", WAIT.as_secs()));
+            }
+            Err(e) => return Err(format!("it couldn't be waited for: {e}")),
+        }
+    };
+    let output = reading.join().unwrap_or_default();
+    if !status.success() {
+        let mut why = String::new();
+        if let Some(mut stderr) = child.stderr.take() {
+            let _ = stderr.read_to_string(&mut why);
+        }
+        return Err(format!("it ended with {status}: {}", why.trim()));
+    }
+    Ok(output)
+}
+
+/// A file kept from one start of the game to the next, so the next is quicker (`%LOCALAPPDATA%\\TruckPlay\start`):
+/// only ever a hint, looked for again without it.
+pub fn kept_file(name: &str) -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("TruckPlay").join("start").join(name))
+}
+
+/// `text` written to `file`, whole or not at all.
+pub fn keep_text(file: &Path, text: &str) {
+    if std::fs::read_to_string(file).is_ok_and(|there| there == text) {
+        return;
+    }
+    let partial = file.with_extension(format!("{}.partial", std::process::id()));
+    let written = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&partial, text));
+    if written.and_then(|()| std::fs::rename(&partial, file)).is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+}
+
+/// The probe's output kept from the last time it ran: running it takes the game's start about as long as everything else
+/// the plugin does there. A Windows update brings other DLLs, which [`resolve`] refuses; another graphics card may
+/// take other functions of the same ones, so the app runs the probe anew at each of its starts ([`refresh`]).
+const KEPT: &str = "functions.txt";
+
+/// The probe's output as last kept (`None`: none, or not whole).
+pub fn kept() -> Option<HashMap<String, Located>> {
+    parse(&std::fs::read_to_string(kept_file(KEPT)?).ok()?).ok()
+}
+
+/// `output` kept for the next start of the game, if it's whole.
+pub fn keep(output: &str) {
+    if let (Some(file), Ok(_)) = (kept_file(KEPT), parse(output)) {
+        keep_text(&file, output);
+    }
+}
+
+/// What's kept thrown away: what it named didn't work.
+pub fn forget() {
+    if let Some(file) = kept_file(KEPT) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+/// The probe at `path` run, its output kept for the game's next start.
+pub fn refresh(path: &Path) -> Result<(), String> {
+    let output = run(path)?;
+    parse(&output)?;
+    keep(&output);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,5 +293,18 @@ mod tests {
         assert_eq!(read["present"], located);
         assert!(parse("present\tx\t1\t2\t3\n").unwrap_err().contains("no create_texture2d"));
         assert!(parse("half a line\n").is_err());
+
+        // Kept from one start to the next, and only whole.
+        // SAFETY: this crate's tests don't read it elsewhere.
+        let folder = std::env::temp_dir().join(format!("truckplay-kept-{}", std::process::id()));
+        unsafe { std::env::set_var("LOCALAPPDATA", &folder) };
+        assert!(kept().is_none());
+        keep("present\tx\t1\t2\t3\n");
+        assert!(kept().is_none(), "half of it isn't kept");
+        keep(&all);
+        assert_eq!(kept().unwrap()["present"], located);
+        forget();
+        assert!(kept().is_none());
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

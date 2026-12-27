@@ -1,4 +1,4 @@
-//! How a place is reached. The game's GPS and WestPlay's routes take a place as a map node, and that has to be a node a route
+//! How a place is reached. The game's GPS and TruckPlay's routes take a place as a map node, and that has to be a node a route
 //! gets to. What a service area offers is reached through it (owner 2026-10-31: navigation has to take you through what the
 //! map marks as a service area): a route follows the lane that runs nearest the place to whichever of its ends it comes to
 //! last, so that it passes it. The lane may be the place's prefab's own, from its way in to its way out; the game's invisible
@@ -7,7 +7,7 @@
 //! far from the place though it runs right by. Which end is the far one the map can't always say: beside a two-way road it's
 //! the truck's way there that decides, so a place has both ([`WayIn`]) and the route planned picks.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 
 use crate::geometry::{self, Point, distance};
 use crate::routing::Graph;
@@ -128,13 +128,13 @@ impl<'a> Access<'a> {
     }
 
     fn of(graph: &'a Graph, network: usize, lanes: Vec<Lane>, areas: &[Area], road: &impl Fn(u32) -> Option<Lane>) -> Self {
-        let mut times: HashMap<u32, f32> = HashMap::new();
+        let mut times: HashMap<u32, f32> = HashMap::default();
         for hub in graph.networks(network) {
             for (node, time) in graph.times(hub, f32::MAX, false) {
                 times.entry(node).or_insert(time);
             }
         }
-        let mut lanes_in: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+        let mut lanes_in: HashMap<(i32, i32), Vec<u32>> = HashMap::default();
         for (index, lane) in lanes.iter().enumerate() {
             let cells: HashSet<(i32, i32)> = lane.line.iter().map(|p| cell(*p)).collect();
             for at in cells {
@@ -142,7 +142,7 @@ impl<'a> Access<'a> {
             }
         }
         let grounds: Vec<Ground> = areas.iter().map(|area| Ground::new(area, road)).collect();
-        let mut grounds_in: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+        let mut grounds_in: HashMap<(i32, i32), Vec<u32>> = HashMap::default();
         for (index, ground) in grounds.iter().enumerate() {
             let (x0, z0) = cell([ground.bounds[0], ground.bounds[1]]);
             let (x1, z1) = cell([ground.bounds[2], ground.bounds[3]]);

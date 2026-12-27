@@ -1,34 +1,40 @@
-//! Taking WestPlay out of the game, for the companion's uninstall: its screens mod (from WestPlay's own folder,
+//! Taking TruckPlay out of the game, for the companion's uninstall: its screens mod (from TruckPlay's own folder,
 //! and from the game's `mod` folder, where WestPlay up to 1.2 put it), and its entry from each profile's
 //! active mods (so no profile asks for a mod that's gone). Installing does the last two as well, for a game
-//! WestPlay 1.2 set up: the mod is the plugin's to mount now. The plugin is `plugin::uninstall`'s; WestPlay's
+//! WestPlay 1.2 set up: the mod is the plugin's to mount now. The plugin is `plugin::uninstall`'s; TruckPlay's
 //! own data is the app's to remove.
 //!
 //! A profile is changed in its list of active mods only (`save::without_mods`: a binary profile byte for
-//! byte but that list), checked before it's written (the profile without WestPlay reads back as the same
+//! byte but that list), checked before it's written (the profile without TruckPlay reads back as the same
 //! profile but for its entry), and written beside the old one and moved over it, so a profile is never left
 //! half-written. It's written as the game reads it, decrypted; the game encrypts it again when it next saves.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use westplay_mapdata::save;
-use westplay_mapdata::sii::Unit;
+use truckplay_mapdata::save;
+use truckplay_mapdata::sii::Unit;
 
 use crate::game::Kind;
 use crate::game_mod;
 use crate::profiles;
 
+/// The mod's file up to WestPlay 1.2.
+const OLD_MOD: &str = "westplay.scs";
+
 /// Removes WestPlay's screens mod (and a copy left half-written) from the game's `mod` folder in Documents,
 /// where WestPlay up to 1.2 put it (its own folder now: `game_mod`; 1.2 was ETS2's only, its file named as ETS2's
 /// is).
 pub fn remove_mod(game_documents: &Path) -> io::Result<()> {
-    remove_mod_from(&game_documents.join("mod"), Kind::Ets2)
+    remove_files(&game_documents.join("mod"), OLD_MOD)
 }
 
-/// Removes WestPlay's screens mod for the game `kind` (and a copy left half-written) from `dir`.
+/// Removes TruckPlay's screens mod for the game `kind` (and a copy left half-written) from `dir`.
 pub fn remove_mod_from(dir: &Path, kind: Kind) -> io::Result<()> {
-    let name = game_mod::file_name(kind);
+    remove_files(dir, game_mod::file_name(kind))
+}
+
+fn remove_files(dir: &Path, name: &str) -> io::Result<()> {
     for file in [dir.join(name), dir.join(format!("{name}.partial"))] {
         match std::fs::remove_file(&file) {
             Ok(()) => {}
@@ -39,13 +45,13 @@ pub fn remove_mod_from(dir: &Path, kind: Kind) -> io::Result<()> {
     Ok(())
 }
 
-/// How a profile lists WestPlay's mod, from 1.2 (its last in a profile, and ETS2's only): its package is the
+/// How a profile lists TruckPlay's mod, from 1.2 (its last in a profile, and ETS2's only): its package is the
 /// mod's file without `.scs` (`westplay|WestPlay`).
 pub fn is_westplay(entry: &str) -> bool {
-    entry.split('|').next() == Some(game_mod::file_name(Kind::Ets2).trim_end_matches(".scs"))
+    entry.split('|').next() == Some(OLD_MOD.trim_end_matches(".scs"))
 }
 
-/// What taking WestPlay out of the profiles did.
+/// What taking TruckPlay out of the profiles did.
 #[derive(Debug, Default, PartialEq)]
 pub struct ProfilesReport {
     /// Profiles that listed it, and no longer do.
@@ -54,7 +60,7 @@ pub struct ProfilesReport {
     pub failed: Vec<(PathBuf, String)>,
 }
 
-/// Takes WestPlay's mod out of every profile's active mods of the game `kind`, in its Documents folder and Steam
+/// Takes TruckPlay's mod out of every profile's active mods of the game `kind`, in its Documents folder and Steam
 /// Cloud's for every Steam account on the PC (`steam_users`: `places::steam_users`), not only the one signed in: no
 /// profile is left asking for a mod that's gone.
 pub fn remove_from_profiles(kind: Kind, game_documents: &Path, steam_users: &[PathBuf]) -> ProfilesReport {
@@ -75,14 +81,14 @@ pub fn remove_from_profiles(kind: Kind, game_documents: &Path, steam_users: &[Pa
     report
 }
 
-/// Takes WestPlay out of one profile file: `true` if it was listed.
+/// Takes TruckPlay out of one profile file: `true` if it was listed.
 pub fn remove_from_profile(file: &Path) -> Result<bool, String> {
     let data = std::fs::read(file).map_err(|e| e.to_string())?;
     let Some(changed) = save::without_mods(&data, is_westplay).map_err(|e| e.to_string())? else {
         return Ok(false);
     };
     check(&data, &changed)?;
-    let partial = file.with_extension("sii.westplay-partial");
+    let partial = file.with_extension("sii.truckplay-partial");
     std::fs::write(&partial, &changed).map_err(|e| e.to_string())?;
     if let Err(error) = std::fs::rename(&partial, file) {
         let _ = std::fs::remove_file(&partial);
@@ -91,8 +97,8 @@ pub fn remove_from_profile(file: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-/// That the profile without WestPlay is the same profile in everything but its active mods, and those are
-/// the same but for WestPlay's.
+/// That the profile without TruckPlay is the same profile in everything but its active mods, and those are
+/// the same but for TruckPlay's.
 fn check(before: &[u8], after: &[u8]) -> Result<(), String> {
     let before = save::read(before).map_err(|e| e.to_string())?;
     let after = save::read(after).map_err(|e| e.to_string())?;
@@ -126,23 +132,23 @@ mod tests {
     use super::*;
 
     fn folder(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("westplay-uninstall-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("truckplay-uninstall-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
 
     #[test]
-    fn knows_westplay_by_its_package() {
+    fn knows_truckplay_by_its_package() {
         assert!(is_westplay("westplay|WestPlay"));
         assert!(!is_westplay("westplay_extras|Something"));
         assert!(!is_westplay("promods|ProMods"));
     }
 
-    /// A text profile listing WestPlay loses that entry (and nothing else); one that doesn't is left alone,
+    /// A text profile listing TruckPlay loses that entry (and nothing else); one that doesn't is left alone,
     /// not even written.
     #[test]
-    fn takes_westplay_out_of_a_profile() {
+    fn takes_truckplay_out_of_a_profile() {
         let dir = folder("profile");
         let file = dir.join("profile.sii");
         std::fs::write(
@@ -158,7 +164,7 @@ mod tests {
         let written = std::fs::metadata(&file).unwrap().modified().unwrap();
         assert_eq!(remove_from_profile(&file), Ok(false));
         assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), written);
-        assert!(!dir.join("profile.sii.westplay-partial").exists());
+        assert!(!dir.join("profile.sii.truckplay-partial").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -167,14 +173,14 @@ mod tests {
         let docs = folder("mod");
         let mods = docs.join("mod");
         std::fs::create_dir_all(&mods).unwrap();
-        std::fs::write(mods.join(game_mod::file_name(Kind::Ets2)), b"mod").unwrap();
+        std::fs::write(mods.join(OLD_MOD), b"mod").unwrap();
         std::fs::write(mods.join("promods.scs"), b"theirs").unwrap();
         remove_mod(&docs).unwrap();
         remove_mod(&docs).unwrap();
-        assert!(!mods.join(game_mod::file_name(Kind::Ets2)).exists());
+        assert!(!mods.join(OLD_MOD).exists());
         assert!(mods.join("promods.scs").exists());
-        // WestPlay's own folder, its half-written copy too.
-        let ours = docs.join("WestPlay");
+        // TruckPlay's own folder, its half-written copy too.
+        let ours = docs.join("TruckPlay");
         std::fs::create_dir_all(&ours).unwrap();
         std::fs::write(ours.join(game_mod::file_name(Kind::Ets2)), b"mod").unwrap();
         std::fs::write(ours.join(format!("{}.partial", game_mod::file_name(Kind::Ets2))), b"half").unwrap();

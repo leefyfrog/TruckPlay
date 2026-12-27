@@ -1,5 +1,5 @@
-//! Reads the map from the player's own copy of the game, for WestPlay's Maps app. Nothing read here is
-//! shipped with WestPlay: every player's map comes from their own game files (and only the map DLCs and
+//! Reads the map from the player's own copy of the game, for TruckPlay's Maps app. Nothing read here is
+//! shipped with TruckPlay: every player's map comes from their own game files (and only the map DLCs and
 //! mods they have).
 //!
 //! The game's files are read straight from its `.scs` archives ([`archive`], mounted by [`files`]).
@@ -13,12 +13,13 @@ pub mod access;
 pub mod archive;
 pub mod area;
 pub mod buildings;
-/// CityHash64, shared with the plugin (which names vehicles by their ids' hashes: `westplay_shared::vehicle_marked`).
-pub use westplay_shared::cityhash;
+/// CityHash64, shared with the plugin (which names vehicles by their ids' hashes: `truckplay_shared::vehicle_marked`).
+pub use truckplay_shared::cityhash;
 pub mod countries;
 pub mod data;
 pub mod dlc;
 pub mod export;
+pub mod fast;
 pub mod files;
 pub mod gdeflate;
 pub mod geometry;

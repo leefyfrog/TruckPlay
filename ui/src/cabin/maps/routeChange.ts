@@ -6,6 +6,9 @@ import { isInHost, type PlannedRoute, postToHost, type RouteAction, type RouteAn
  * the game's answer comes back. Outside the host (a browser preview) there is no game: `noAnswer`.
  */
 
+/** How long a change of route waits for its answer, ms: its button is greyed out meanwhile. */
+const ANSWER_WAIT = 15_000
+
 let nextId = 1
 const waiting = new Map<number, (answer: RouteAnswer) => void>()
 
@@ -14,7 +17,11 @@ export function changeRoute(action: RouteAction, node?: string): Promise<RouteAn
   if (!isInHost()) return Promise.resolve('noAnswer')
   const id = nextId++
   postToHost({ type: 'route', id, action, node })
-  return new Promise((resolve) => waiting.set(id, resolve))
+  return new Promise((resolve) => {
+    waiting.set(id, resolve)
+    // The host answers in a few seconds even when the game doesn't (`noAnswer`): past this, none ever comes.
+    setTimeout(() => receiveRouteAnswer(id, 'noAnswer'), ANSWER_WAIT)
+  })
 }
 
 /** The host's `routeAnswer`: settles the request it answers. */
@@ -27,9 +34,9 @@ const planning = new Map<number, (routes: PlannedRoute[]) => void>()
 const following = new Map<number, (followed: { follows: boolean; answer: string }) => void>()
 
 /**
- * WestPlay's own routes to `node` (a map node's uid, hex; or to `also`, if a route comes to that last) from where
+ * TruckPlay's own routes to `node` (a map node's uid, hex; or to `also`, if a route comes to that last) from where
  * the truck is (crates/host planner.rs), to offer before Go, with the request's `id` for following one. None
- * outside the host, or where the map has no road graph (built by an older WestPlay): then Go goes straight to
+ * outside the host, or where the map has no road graph (built by an older TruckPlay): then Go goes straight to
  * the game.
  */
 export function planRoutes(node: string, also?: string): Promise<{ id: number; routes: PlannedRoute[] }> {
@@ -83,4 +90,48 @@ export function askDetours(nodes: string[]): Promise<(number | null)[]> {
 export function receiveDetours(id: number, seconds: (number | null)[]): void {
   detouring.get(id)?.(seconds)
   detouring.delete(id)
+}
+
+const seeking = new Map<number, (road: { node: string; at: [number, number] } | null) => void>()
+
+/** The road nearest the point `x`, `z` of the map (metres): its map node (uid, hex) and where it is; `null` without one
+ * (no map read, or no game's screen to ask: a preview). */
+export function nearestRoad(x: number, z: number): Promise<{ node: string; at: [number, number] } | null> {
+  if (!isInHost()) return Promise.resolve(null)
+  const id = nextId++
+  postToHost({ type: 'near', id, x, z })
+  return new Promise((resolve) => {
+    seeking.set(id, resolve)
+    setTimeout(() => receiveNear(id, null, 0, 0), 6000)
+  })
+}
+
+/** The host's `near`: settles the request it answers. */
+export function receiveNear(id: number, node: string | null, x: number, z: number): void {
+  seeking.get(id)?.(node === null ? null : { node, at: [x, z] })
+  seeking.delete(id)
+}
+
+/**
+ * Takes the stop `gone` (its place among `stops`, map nodes in route order) off the route to `end`. The game takes only
+ * whole changes: the route is set again without its stops (on a `job`, whose destination stays, by taking them all off;
+ * else to its end alone), then the others added back. The game's answer that wasn't done, if one wasn't.
+ */
+export async function removeStop(
+  stops: readonly (string | null)[],
+  gone: number,
+  end: string | null,
+  job: boolean,
+  change: typeof changeRoute = changeRoute,
+): Promise<RouteAnswer> {
+  const kept = stops.filter((_, index) => index !== gone)
+  // One it can't name would be lost with the one taken off.
+  if (kept.includes(null) || (!job && !end)) return 'unexpected'
+  const cleared = job ? await change('end') : await change('go', end ?? undefined)
+  if (cleared !== 'done') return cleared
+  for (const node of kept) {
+    const answer = await change('addStop', node ?? undefined)
+    if (answer !== 'done' && answer !== 'alreadyThere') return answer
+  }
+  return 'done'
 }

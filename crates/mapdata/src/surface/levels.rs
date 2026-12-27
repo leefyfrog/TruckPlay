@@ -3,7 +3,7 @@
 //! is one up from the highest face it clears, so a road is raised only where something runs under it, and however many
 //! ramps wind round each other, the top surface at every point is the one on top.
 
-use std::collections::HashMap;
+use crate::fast::HashMap;
 
 use super::Kind;
 
@@ -37,27 +37,35 @@ fn overlap(a: &Triangle, b: &Triangle) -> Option<(f64, [f64; 2])> {
         if area < 0.0 { [list[0], list[2], list[1]] } else { list }
     };
     let (a, b) = (flat(a), flat(b));
-    let mut polygon: Vec<[f64; 2]> = a.to_vec();
+    // A triangle cut by three lines has six corners at the most; kept in place, not in lists of their own (asked of
+    // many millions of pairs a build).
+    let (mut polygon, mut next) = ([[0.0f64; 2]; 8], [[0.0f64; 2]; 8]);
+    polygon[..3].copy_from_slice(&a);
+    let mut corners = 3;
     for i in 0..3 {
         let (p, q) = (b[i], b[(i + 1) % 3]);
         let side = |v: [f64; 2]| (q[0] - p[0]) * (v[1] - p[1]) - (q[1] - p[1]) * (v[0] - p[0]);
-        let mut next = Vec::with_capacity(polygon.len() + 1);
-        for k in 0..polygon.len() {
-            let (u, w) = (polygon[k], polygon[(k + 1) % polygon.len()]);
+        let mut count = 0;
+        for k in 0..corners {
+            let (u, w) = (polygon[k], polygon[(k + 1) % corners]);
             let (su, sw) = (side(u), side(w));
-            if su >= 0.0 {
-                next.push(u);
+            if su >= 0.0 && count < next.len() {
+                next[count] = u;
+                count += 1;
             }
-            if (su >= 0.0) != (sw >= 0.0) {
+            if (su >= 0.0) != (sw >= 0.0) && count < next.len() {
                 let s = su / (su - sw);
-                next.push([u[0] + s * (w[0] - u[0]), u[1] + s * (w[1] - u[1])]);
+                next[count] = [u[0] + s * (w[0] - u[0]), u[1] + s * (w[1] - u[1])];
+                count += 1;
             }
         }
-        polygon = next;
-        if polygon.len() < 3 {
+        std::mem::swap(&mut polygon, &mut next);
+        corners = count;
+        if corners < 3 {
             return None;
         }
     }
+    let polygon = &polygon[..corners];
     let (mut area, mut x, mut z) = (0.0, 0.0, 0.0);
     for k in 1..polygon.len() - 1 {
         let (p, q, r) = (polygon[0], polygon[k], polygon[k + 1]);
@@ -83,7 +91,7 @@ fn height_at(t: &Triangle, x: f64, z: f64) -> f64 {
 
 /// Each face's level: 0, or one above the highest face it clears.
 pub fn levels(faces: &[Face]) -> Vec<u8> {
-    let mut grid: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+    let mut grid: HashMap<(i32, i32), Vec<u32>> = HashMap::default();
     for (i, face) in faces.iter().enumerate() {
         let [x0, z0, x1, z1] = box_of(&face.t);
         for x in (x0 / CELL).floor() as i32..=(x1 / CELL).floor() as i32 {
@@ -92,6 +100,13 @@ pub fn levels(faces: &[Face]) -> Vec<u8> {
             }
         }
     }
+    let boxes: Vec<[f64; 4]> = faces.iter().map(|face| box_of(&face.t)).collect();
+    // Each face's lowest and highest corner: one that's nowhere high enough over another isn't over it, whatever they
+    // have in common on the ground (nearly every pair: a town's faces all lie about as high).
+    let heights: Vec<[f64; 2]> = faces
+        .iter()
+        .map(|face| face.t.iter().fold([f64::MAX, f64::MIN], |h, v| [h[0].min(v[1]), h[1].max(v[1])]))
+        .collect();
     let middle = |face: &Face| (face.t[0][1] + face.t[1][1] + face.t[2][1]) / 3.0;
     let mut order: Vec<u32> = (0..faces.len() as u32).collect();
     order.sort_by(|&a, &b| middle(&faces[a as usize]).total_cmp(&middle(&faces[b as usize])));
@@ -99,16 +114,18 @@ pub fn levels(faces: &[Face]) -> Vec<u8> {
     let mut done = vec![false; faces.len()];
     for &index in &order {
         let face = &faces[index as usize];
-        let [x0, z0, x1, z1] = box_of(&face.t);
+        let [x0, z0, x1, z1] = boxes[index as usize];
+        // A hair more than the two heights themselves, for what's lost working them out below.
+        let highest = heights[index as usize][1] + 1e-6;
         let mut best = 0u8;
         for x in (x0 / CELL).floor() as i32..=(x1 / CELL).floor() as i32 {
             for z in (z0 / CELL).floor() as i32..=(z1 / CELL).floor() as i32 {
                 for &other in grid.get(&(x, z)).map_or(&[][..], Vec::as_slice) {
                     let under = &faces[other as usize];
-                    if !done[other as usize] || level[other as usize] < best {
+                    if !done[other as usize] || level[other as usize] < best || highest - heights[other as usize][0] < CLEAR {
                         continue;
                     }
-                    let [ox0, oz0, ox1, oz1] = box_of(&under.t);
+                    let [ox0, oz0, ox1, oz1] = boxes[other as usize];
                     if ox0 > x1 || ox1 < x0 || oz0 > z1 || oz1 < z0 {
                         continue;
                     }
@@ -198,6 +215,37 @@ mod tests {
         faces.extend(strip([40.0, 20.0], [60.0, 60.0], 6.0));
         let levels = levels(&faces);
         assert_eq!(levels, [0, 0, 0, 0, 1, 1, 0, 0]);
+    }
+
+    /// Many faces at many heights: each one's level as worked out pair by pair, none passed over.
+    #[test]
+    fn levels_are_as_comparing_every_pair() {
+        let mut state = 11u32;
+        let mut some = |most: f64| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            f64::from(state >> 8) / f64::from(1u32 << 24) * most
+        };
+        let kind = Kind::Road(RoadClass::Local);
+        let faces: Vec<Face> = (0..400)
+            .map(|_| {
+                let (x, y, z) = (some(120.0), some(14.0), some(120.0));
+                let mut corner = || [x + some(30.0), y + some(3.0), z + some(30.0)];
+                Face { t: [corner(), corner(), corner()], kind, near: false }
+            })
+            .collect();
+        let middle = |face: &Face| (face.t[0][1] + face.t[1][1] + face.t[2][1]) / 3.0;
+        let mut order: Vec<usize> = (0..faces.len()).collect();
+        order.sort_by(|&a, &b| middle(&faces[a]).total_cmp(&middle(&faces[b])));
+        let mut plainly = vec![0u8; faces.len()];
+        for (n, &i) in order.iter().enumerate() {
+            let over = |&j: &usize| {
+                overlap(&faces[i].t, &faces[j].t)
+                    .is_some_and(|(_, at)| height_at(&faces[i].t, at[0], at[1]) - height_at(&faces[j].t, at[0], at[1]) >= CLEAR)
+            };
+            plainly[i] = order[..n].iter().copied().filter(over).map(|j| plainly[j] + 1).max().unwrap_or(0).min(MOST);
+        }
+        assert!(plainly.contains(&MOST));
+        assert_eq!(levels(&faces), plainly);
     }
 
     #[test]

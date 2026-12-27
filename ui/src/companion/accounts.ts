@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
+import type { WebAppId } from '../cabin/apps/webApps/webApps'
 import { type HostStatus, appleMusicCheck, spotifyCheck, youtubeCheck } from './useHostStatus'
 
 /**
  * Whether each service is signed in, as the companion last knew: shown at once when it opens, kept up to date
  * by every status that says (a sign-in or out here, or the service run in the cab). Only whether, nothing
- * else of the account, in the companion's own storage (gone with WestPlay when it's uninstalled). A service
+ * else of the account, in the companion's own storage (gone with TruckPlay when it's uninstalled). A service
  * never known is asked once, as the companion opens: run hidden to say.
  */
 export interface SignedIn {
@@ -62,6 +63,30 @@ export function useSignedIn(status: HostStatus | null): SignedIn {
     spotify: now.spotify ?? known.spotify,
     appleMusic: now.appleMusic ?? known.appleMusic,
   }
+}
+
+const WEB_KEY = 'truckplay.companion.webApps'
+
+/** Which web apps are signed in: as the status says, else as last known (one never known isn't). Kept as the services' is. */
+export function useWebAppsSignedIn(status: HostStatus | null): Partial<Record<WebAppId, boolean>> {
+  const [known] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem(WEB_KEY) ?? '{}') as Partial<Record<WebAppId, boolean>>
+    } catch {
+      return {}
+    }
+  })
+  const said = status?.webApps?.signedIn
+  const now = { ...known, ...said }
+  const key = JSON.stringify(now)
+  useEffect(() => {
+    try {
+      localStorage.setItem(WEB_KEY, key)
+    } catch {
+      // Not kept: known again next time the app says.
+    }
+  }, [key])
+  return now
 }
 
 /** As the companion opens: each service never known yet is run, hidden, to say. */

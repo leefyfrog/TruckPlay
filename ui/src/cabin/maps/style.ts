@@ -22,12 +22,12 @@ import { pixelsPerMetre } from './projection'
  * map has the game's picture of its world, the sea beyond the picture and the picture's own sea: `world-sea`); `land`
  * polygons over it (everything the sea doesn't cover); `water` polygons, painted by the game; `area` polygons with `color` (0 paved, 1 light, 2 dark, 3 green)
  * and `over`; `road` lines with `class` and `width` in metres. Labels are drawn by the page (MapLabels), in
- * WestPlay's own type.
+ * TruckPlay's own type.
  */
 
-export const MAP_SOURCE = 'westplay-map'
+export const MAP_SOURCE = 'truckplay-map'
 /** The surfaces' tiles (crates/mapdata surface): the roads as they are, from where they're wide enough to see. */
-export const SURFACE_SOURCE = 'westplay-surface'
+export const SURFACE_SOURCE = 'truckplay-surface'
 /** The zooms the surfaces' tiles have: further in they're overzoomed. Further out than the last only water in models
  * goes on: the road lines take over from SURFACE_ROADS_ZOOM. */
 const SURFACE_MIN_ZOOM = 13
@@ -62,10 +62,10 @@ const BUILDING_LIGHT: LightSpecification = {
 const BUILDING_ZOOM = 15
 export const BUILDING_RISE_ZOOMS = [BUILDING_ZOOM, BUILDING_ZOOM + 1] as const
 /** The sea beyond the exported area, drawn by the page (no tiles needed for open sea all round). */
-const BEYOND_SOURCE = 'westplay-beyond'
+const BEYOND_SOURCE = 'truckplay-beyond'
 /** The game's picture of its world (`MapData.world`): its sea, over the page's ground and the sea beyond the picture,
  * under the tiles. */
-const WORLD_SOURCE = 'westplay-world'
+const WORLD_SOURCE = 'truckplay-world'
 /** How far the sea beyond reaches, degrees: well past what the map shows from its widest zoom. */
 const BEYOND_REACH = 20
 
@@ -139,64 +139,49 @@ interface Palette {
 }
 
 const PALETTES: Record<Appearance, Palette> = {
-  // Apple's light map (sampled from the owner's screenshots of it, 2026-10-22): cream ground, its buildings a
-  // little greyer, sky-blue water, green parks; the streets white at every zoom, with no edge (a
-  // sokak, a cadde, in Ankara's suburbs and its old town alike); motorways and national roads (Ankara Cd., the
-  // D.750) grey. The game's paved and light map areas (a service area's car park, a filling station's
-  // forecourt, a company's yard) Apple's grey for such ground (#eae9e3, by Ankara's lake), darker than the
-  // white roads through them: near white, they hid those roads (a service area's slip roads, which showed
-  // when paved was #d6d1c6 on #e6e2d9).
+  // By day (the user's picture of the map they'd like, 2026-12-25): soft green ground, grey yards and towns, white
+  // streets, and the big roads a blue grey, so the ways through the country stand out from the streets.
   light: {
-    ground: '#f4f1eb',
-    water: '#8fdaf8',
-    areas: ['#eae9e3', '#eae9e3', '#e9e9e2', '#bee89c'],
-    service: '#e0ded6',
-    buildings: '#e2e2db',
+    ground: '#dce8d3',
+    water: '#9ad5f0',
+    areas: ['#e4e8e6', '#e4e8e6', '#d9ded9', '#b9d8a3'],
+    service: '#dde2e2',
+    buildings: '#ced5cf',
     roads: {
-      rail: { fill: '#c4c2bb', casing: '#c4c2bb' },
-      minor: { fill: '#ffffff', casing: '#ebe8e2' },
-      local: { fill: '#ffffff', casing: '#ebe8e2' },
-      trunk: { fill: '#b3b5b9', casing: '#aeb0b4' },
-      motorway: { fill: '#b3b5b9', casing: '#aeb0b4' },
+      rail: { fill: '#b3bcb0', casing: '#b3bcb0' },
+      minor: { fill: '#ffffff', casing: '#cdd9c5' },
+      local: { fill: '#ffffff', casing: '#cdd9c5' },
+      trunk: { fill: '#b4c3d6', casing: '#94a7bf' },
+      motorway: { fill: '#9ab0cb', casing: '#7c94b3' },
     },
     // The soft shadow under the roads kept (owner 2026-10-22: white roads on the pale ground hard to see
-    // without it), as it was before Apple's colours.
-    roadShadow: 'rgb(50 42 25 / 0.42)',
-    bridgeEdge: '#aeb0b4',
-    tunnel: '#e0dbcd',
+    // without it).
+    roadShadow: 'rgb(35 50 28 / 0.32)',
+    bridgeEdge: '#8296ae',
+    tunnel: '#cbd8c4',
     route: { fill: '#2f7cf6', casing: '#1559c9' },
     offered: { fill: '#a9c7f5', casing: '#7d9fd6' },
   },
-  // Apple's dark map (sampled from the owner's screenshots of it, 2026-10-22): slate-blue ground, its
-  // buildings a lighter slate, deep blue water, teal parks; the roads light lines further out and dark
-  // bands closer in, darker than the ground, with no shadow.
+  // By night (the user's picture too): deep sea-green navy ground, slate blue roads lighter than it at every zoom, the
+  // bigger the brighter, and the route a bright blue over them.
   dark: {
-    ground: '#374d64',
-    water: '#1b3479',
-    areas: ['#33465c', '#3b5169', '#4d6785', '#005d5b'],
-    service: '#2f3e52',
-    buildings: '#455f7d',
+    ground: '#0e2630',
+    water: '#0c3f63',
+    areas: ['#15323d', '#193842', '#23434f', '#0d3b36'],
+    service: '#1b3a46',
+    buildings: '#1e3c47',
     roads: {
-      rail: { fill: '#56667e', casing: '#56667e' },
-      minor: { fill: '#2e343f', casing: '#29303a' },
-      local: { fill: '#2e343f', casing: '#29303a' },
-      trunk: { fill: '#2e343f', casing: '#29303a' },
-      motorway: { fill: '#2e343f', casing: '#29303a' },
-    },
-    roadsFar: {
-      rail: { fill: '#56667e', casing: '#56667e' },
-      minor: { fill: '#56667e', casing: '#334459' },
-      local: { fill: '#63738b', casing: '#334459' },
-      trunk: { fill: '#6d7e97', casing: '#334459' },
-      motorway: { fill: '#7888a2', casing: '#334459' },
+      rail: { fill: '#34495a', casing: '#34495a' },
+      minor: { fill: '#2f4660', casing: '#1a3040' },
+      local: { fill: '#3a547a', casing: '#1b3144' },
+      trunk: { fill: '#48659a', casing: '#24395a' },
+      motorway: { fill: '#5473ad', casing: '#293f66' },
     },
     roadShadow: 'rgb(0 0 0 / 0)',
-    bridgeEdge: '#56667e',
-    tunnel: '#334457',
-    tunnelFar: '#56667e',
-    route: { fill: '#3d8bff', casing: '#1b4a96' },
-    // Lighter than the ground (the old dark grey-blue vanished into the slate).
-    offered: { fill: '#7f9bcb', casing: '#45608f' },
+    bridgeEdge: '#152a3f',
+    tunnel: '#193544',
+    route: { fill: '#5b9dff', casing: '#1f56b4' },
+    offered: { fill: '#9fb2d4', casing: '#4a5f88' },
   },
 }
 
@@ -294,17 +279,19 @@ function roadColor(
  */
 const CLASS_WIDTHS: Record<DrawnClass, [zoom: number, pixels: number][]> = {
   motorway: [
-    [10, 2],
-    [13, 3.5],
-    [15, 7],
+    [9, 2.6],
+    [11, 3.6],
+    [13, 5],
+    [15, 7.5],
     [16, 10],
     [17, 14],
     [18, 20],
     [20, 48],
   ],
   trunk: [
-    [10, 1.5],
-    [13, 3],
+    [9, 1.8],
+    [11, 2.6],
+    [13, 4],
     [15, 6],
     [16, 8.5],
     [17, 12],
@@ -312,8 +299,8 @@ const CLASS_WIDTHS: Record<DrawnClass, [zoom: number, pixels: number][]> = {
     [20, 40],
   ],
   local: [
-    [10, 0.5],
-    [13, 1.5],
+    [10, 0.8],
+    [13, 2],
     [15, 4.5],
     [16, 7],
     [17, 10],
@@ -705,15 +692,15 @@ function placeLayer(id: string, image: ExpressionSpecification): LayerSpecificat
 
 /** The GPS route (route.ts): the part of it on the span the truck is on (`head`, redrawn as the truck
  * moves) and the rest, as GeoJSON lines the live map fills in. */
-export const ROUTE_SOURCE = 'westplay-route'
-export const ROUTE_HEAD_SOURCE = 'westplay-route-head'
+export const ROUTE_SOURCE = 'truckplay-route'
+export const ROUTE_HEAD_SOURCE = 'truckplay-route-head'
 /** The routes offered before Go (Directions): lines with `picked` true for the one picked. */
-export const OFFERED_SOURCE = 'westplay-offered'
+export const OFFERED_SOURCE = 'truckplay-offered'
 
 /** The traffic on the route previewed (traffic.ts, TruckersMP): lines with `level` 'slow' or 'jammed'. */
-export const TRAFFIC_SOURCE = 'westplay-traffic'
+export const TRAFFIC_SOURCE = 'truckplay-traffic'
 /** TruckersMP's other players (truckersmp.ts): points. */
-export const PLAYERS_SOURCE = 'westplay-players'
+export const PLAYERS_SOURCE = 'truckplay-players'
 
 /** The traffic over the route previewed: yellow where it's slow, red where it's jammed, as Apple's. The
  * same colours in light and dark. */
@@ -785,11 +772,11 @@ function offeredLayers(palette: Palette): LayerSpecification[] {
 /** The route's width on screen, pixels at each zoom: a little wider than a motorway, so it reads at a
  * glance over whatever road it follows. */
 const ROUTE_WIDTHS: [zoom: number, pixels: number][] = [
-  [9, 4],
-  [13, 6],
-  [15, 9],
-  [16, 12],
-  [17, 16],
+  [9, 6.5],
+  [12, 8],
+  [15, 10.5],
+  [16, 13],
+  [17, 16.5],
   [18, 22],
   [20, 50],
 ]
@@ -971,7 +958,11 @@ export function mapStyle(appearance: Appearance, data: MapData | null, surfaces 
 }
 
 /** Every paint property of the style for `appearance`, to restyle a live map (at once, see TRANSITION). */
-export function paintFor(appearance: Appearance, surfaces = true): { layer: string; property: string; value: unknown }[] {
+export function paintFor(
+  appearance: Appearance,
+  surfaces = true,
+  world = false,
+): { layer: string; property: string; value: unknown }[] {
   // With the layers only a map with its data has (the routes offered, traffic, players), too: they'd keep
   // the appearance the map was made in otherwise (owner 2026-10-21: the other routes offered stayed dark
   // in light mode).
@@ -982,6 +973,8 @@ export function paintFor(appearance: Appearance, surfaces = true): { layer: stri
     ...offeredLayers(palette),
     ...trafficLayers(),
     ...playerLayers(),
+    // The sea beyond a map that has the game's picture of its world: it had stayed the other look's.
+    ...(world ? [{ id: 'world-sea', paint: { 'fill-color': palette.water } }] : []),
   ]
   return layers.flatMap((layer) =>
     Object.entries(('paint' in layer ? layer.paint : undefined) ?? {}).map(([property, value]) => ({

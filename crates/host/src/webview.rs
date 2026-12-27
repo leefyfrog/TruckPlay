@@ -12,6 +12,7 @@ use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, ICoreWebView2_19,
     COREWEBVIEW2_COLOR, COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW, COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS,
     COREWEBVIEW2_MOUSE_EVENT_KIND, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS, COREWEBVIEW2_PROCESS_FAILED_KIND,
     COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
@@ -67,9 +68,73 @@ pub fn note_browser(webview: &ICoreWebView2) {
 }
 
 /// The WebView2 browser processes the host started (its WebViews' and sign-in windows'): any other WebView2
-/// browser of WestPlay's is the companion window's own.
+/// browser of TruckPlay's is the companion window's own.
 pub fn host_browsers() -> Vec<u32> {
     BROWSERS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Asks whether `view`'s profile has any of the cookies `names` for `uri`, with something in it; `then` is told once
+/// WebView2 answers (not waited for). Their values are looked at only for being there, and go no further.
+pub fn has_cookie(
+    view: &ICoreWebView2,
+    uri: &str,
+    names: &'static [&'static str],
+    then: impl Fn(bool) + 'static,
+) -> windows::core::Result<()> {
+    each_cookie(view, uri, move |list| {
+        let mut there = false;
+        for cookie in list {
+            let text = |read: &dyn Fn(&mut PWSTR) -> windows::core::Result<()>| {
+                let mut value = PWSTR::null();
+                if read(&mut value).is_err() || value.is_null() {
+                    return String::new();
+                }
+                CoTaskMemPWSTR::from(value).to_string()
+            };
+            // SAFETY: the cookie is the list's, alive through this; its strings are freed by `CoTaskMemPWSTR`.
+            unsafe {
+                if names.contains(&text(&|value| cookie.Name(value)).as_str()) {
+                    let value = text(&|value| cookie.Value(value));
+                    there |= !matches!(value.trim_matches('"'), "" | "0" | "false" | "deleted");
+                }
+            }
+        }
+        then(there);
+    })
+}
+
+/// Deletes every cookie `view`'s profile has for `uri`; `then` once they're gone.
+pub fn forget_cookies(view: &ICoreWebView2, uri: &str, then: impl Fn() + 'static) -> windows::core::Result<()> {
+    // SAFETY: the WebView is alive (the caller's), and so is the cookie manager it gives.
+    let manager = unsafe { view.cast::<ICoreWebView2_2>()?.CookieManager()? };
+    each_cookie(view, uri, move |list| {
+        for cookie in &list {
+            // SAFETY: a cookie of the manager's own list.
+            let _ = unsafe { manager.DeleteCookie(cookie) };
+        }
+        then();
+    })
+}
+
+fn each_cookie(
+    view: &ICoreWebView2,
+    uri: &str,
+    then: impl Fn(Vec<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Cookie>) + 'static,
+) -> windows::core::Result<()> {
+    let handler = webview2_com::GetCookiesCompletedHandler::create(Box::new(move |error, list| {
+        error?;
+        let Some(list) = list else { return Ok(()) };
+        let mut count = 0;
+        // SAFETY: the list is WebView2's, alive through this call.
+        unsafe {
+            list.Count(&mut count)?;
+            then((0..count).filter_map(|at| list.GetValueAtIndex(at).ok()).collect());
+        }
+        Ok(())
+    }));
+    // SAFETY: the WebView is alive (the caller's); the address lives through the call, and WebView2 keeps its own
+    // reference to the handler.
+    unsafe { view.cast::<ICoreWebView2_2>()?.CookieManager()?.GetCookies(&HSTRING::from(uri), &handler) }
 }
 
 /// Has the WebViews made from now on draw on the GPU this argument names (`None`: the one Windows lists
@@ -115,7 +180,7 @@ pub struct Cookie {
     pub same_site: i32,
 }
 
-/// A WebView2 process that failed, as far as it matters to WestPlay (the others, such as its GPU process,
+/// A WebView2 process that failed, as far as it matters to TruckPlay (the others, such as its GPU process,
 /// WebView2 restarts by itself).
 /// Ordered by how much they take to recover from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -189,11 +254,11 @@ impl Stage {
         self.page_size.clone()
     }
 
-    /// Lays what's on the frame out where `place` has it (`westplay_shared::page_place`): `place.width` wide and
+    /// Lays what's on the frame out where `place` has it (`truckplay_shared::page_place`): `place.width` wide and
     /// `place.height` tall, on the frame's `place.rows` rows from its `place.left` and `place.top`, squeezed into
     /// them: a screen the game shows the frame on in another shape stretches it back, and a bus's Gps part shows only
     /// its glass's part of the frame. The WebViews on it are sized by their owners.
-    pub fn set_page_place(&self, place: westplay_shared::PagePlace) -> windows::core::Result<()> {
+    pub fn set_page_place(&self, place: truckplay_shared::PagePlace) -> windows::core::Result<()> {
         let (width, height) = (place.width.max(1), place.height.max(1));
         self.page.SetSize(Vector2 { X: width as f32, Y: height as f32 })?;
         let squeeze = place.rows as f32 / height as f32;
@@ -203,6 +268,9 @@ impl Stage {
         Ok(())
     }
 }
+
+/// How long a page nobody sees is still drawn ([`OffscreenWebView::draw`]).
+const DRAWN_ON: std::time::Duration = std::time::Duration::from_secs(3);
 
 pub struct OffscreenWebView {
     /// The WebView2 environment it was made in: another WebView on its profile is made from it (a second
@@ -217,6 +285,11 @@ pub struct OffscreenWebView {
     page_messages: Rc<RefCell<Vec<String>>>,
     /// The worst process failure since last taken (`take_failure`).
     failure: Rc<Cell<Option<Failure>>>,
+    /// Whether it shows on the stage ([`OffscreenWebView::show`]); whether its page is drawn, and since when it needn't be
+    /// ([`OffscreenWebView::draw`]).
+    shown: Cell<bool>,
+    drawn: Cell<bool>,
+    idle_since: Cell<Option<std::time::Instant>>,
     pub version: String,
 }
 
@@ -265,14 +338,14 @@ impl OffscreenWebView {
         // window of its own over the host's client area and shows it, drawing nothing but taking the clicks
         // there; at (0, 0) it covered the top left of the player's main screen, where the desktop's icons are
         // (players' reports, reproduced by the owner 2026-10-21). The page's size and scale don't follow the
-        // host's place (`SetRasterizationScale` below, its input sent by WestPlay), and its rendering isn't
+        // host's place (`SetRasterizationScale` below, its input sent by TruckPlay), and its rendering isn't
         // paused for a window out of sight (`create_environment`: no occlusion).
         // SAFETY: a window of the system's own `STATIC` class, its strings static; no parent or menu.
         let host = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 w!("STATIC"),
-                w!("westplay-offscreen-host"),
+                w!("truckplay-offscreen-host"),
                 if on_screen { WS_POPUP } else { WS_OVERLAPPEDWINDOW },
                 if on_screen { 0 } else { OFF_THE_DESKTOP },
                 if on_screen { 0 } else { OFF_THE_DESKTOP },
@@ -284,7 +357,7 @@ impl OffscreenWebView {
                 None,
             )?
         };
-        // The page takes input only from WestPlay (`send_mouse`). Disabled, the window and the WebView's own
+        // The page takes input only from TruckPlay (`send_mouse`). Disabled, the window and the WebView's own
         // windows inside it get none of the real mouse: otherwise, once a click makes the WebView capture the
         // mouse, the player's real clicks and the real cursor (wherever the game parked it) reach the page too.
         // SAFETY: `host` was just created on this thread.
@@ -366,7 +439,7 @@ impl OffscreenWebView {
         // SAFETY: the handler and the token are locals for the call; WebView2 keeps its own reference to the handler.
         unsafe { webview.add_ProcessFailed(&handler, &mut token)? };
 
-        Ok(Self { environment, root, host, composition, controller, webview, page_messages, failure, version })
+        Ok(Self { environment, root, host, composition, controller, webview, page_messages, failure, shown: Cell::new(true), drawn: Cell::new(true), idle_since: Cell::new(None), version })
     }
 
     /// The worst WebView2 process failure since the last call, if any.
@@ -545,7 +618,62 @@ impl OffscreenWebView {
 
     /// Whether the WebView shows on the stage (hidden, its page runs on: a video still plays its sound).
     pub fn show(&self, shown: bool) -> windows::core::Result<()> {
-        self.root.SetIsVisible(shown)
+        self.shown.set(shown);
+        if shown && !crate::light::away() {
+            self.draw(true);
+        }
+        self.root.SetIsVisible(shown)?;
+        // In light mode a page that isn't on the screen (music playing, a tab left) gives back what memory it can; its
+        // scripts and its sound go on. With plenty of it, it's kept: worked out again as it shows, it's the processor's work.
+        // An older WebView2 has no such thing: as it was.
+        if let Ok(webview) = self.webview.cast::<ICoreWebView2_19>() {
+            let level = if shown || !crate::light::on() || crate::pc::has_memory() {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            };
+            // SAFETY: the WebView is alive as long as `self`; a plain value.
+            let _ = unsafe { webview.SetMemoryUsageTargetLevel(level) };
+        }
+        Ok(())
+    }
+
+    /// Whether the page is drawn at all. Off the stage alone, the browser draws it on, a video at its full size with every
+    /// frame, for nobody: not `needed` for a moment, it's told nobody sees it, and draws nothing. Its scripts and its sound
+    /// go on. Called every so often; needed again, it draws at once.
+    pub fn draw(&self, needed: bool) {
+        let now = std::time::Instant::now();
+        if needed {
+            self.idle_since.set(None);
+        } else if self.idle_since.get().is_none() {
+            self.idle_since.set(Some(now));
+        }
+        let drawn = needed || self.idle_since.get().is_some_and(|since| now - since < DRAWN_ON);
+        if self.drawn.get() == drawn {
+            return;
+        }
+        // SAFETY: the controller is alive as long as `self`; a plain value.
+        if unsafe { self.controller.SetIsVisible(drawn) }.is_ok() {
+            self.drawn.set(drawn);
+        }
+    }
+
+    /// Gives back what memory it can (`low`), for a page nobody needs for a while; its scripts go on. An older WebView2 has no
+    /// such thing: as it was.
+    pub fn give_back(&self, low: bool) {
+        if let Ok(webview) = self.webview.cast::<ICoreWebView2_19>() {
+            let level = if low {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            };
+            // SAFETY: the WebView is alive as long as `self`; a plain value.
+            let _ = unsafe { webview.SetMemoryUsageTargetLevel(level) };
+        }
+    }
+
+    pub fn is_shown(&self) -> bool {
+        self.shown.get()
     }
 
     /// Mutes the WebView's sound where it leaves for the PC's speakers (its page still makes it: what the
@@ -560,7 +688,7 @@ impl OffscreenWebView {
     /// Runs `script` in every page the WebView loads, before the page's own scripts.
     pub fn add_startup_script(&self, script: &str) -> Result<(), Error> {
         let webview = self.webview.clone();
-        let script = HSTRING::from(script);
+        let script = HSTRING::from(format!("{};\n{script}", crate::light::script()));
         AddScriptToExecuteOnDocumentCreatedCompletedHandler::wait_for_async_operation(
             // SAFETY: `script` lives through the call; the handler is kept alive until WebView2 calls it.
             Box::new(move |handler| unsafe {
@@ -657,8 +785,8 @@ impl OffscreenWebView {
 
     fn serve(&self, host_name: &str, folder: &Path, any_page: bool) -> windows::core::Result<()> {
         // WebView2 serves nothing from a folder named in Windows' long form (`\\?\C:\…`, as an installed
-        // WestPlay's own folder comes): every file fails with ERR_INVALID_URL. Named plainly, it does.
-        let folder = westplay_setup::places::plain(folder);
+        // TruckPlay's own folder comes): every file fails with ERR_INVALID_URL. Named plainly, it does.
+        let folder = truckplay_setup::places::plain(folder);
         let access = if any_page {
             COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW
         } else {
@@ -711,7 +839,7 @@ impl OffscreenWebView {
         &self.webview
     }
 
-    /// The colour shown where the page draws nothing (WestPlay's own pages: none, the game's screen through;
+    /// The colour shown where the page draws nothing (TruckPlay's own pages: none, the game's screen through;
     /// a web page: white, as a browser's).
     pub fn set_background(&self, red: u8, green: u8, blue: u8) -> windows::core::Result<()> {
         // SAFETY: the controller is alive as long as `self`; a plain value.
@@ -912,7 +1040,7 @@ fn fitted((room_width, room_height): (u32, u32), width: u32, height: u32) -> (u3
     ((width * grow).round() as u32, (height * grow).round() as u32, 1.0 / grow)
 }
 
-/// What a WebView2 process failure means for WestPlay (Microsoft's guidance: reload after the page's
+/// What a WebView2 process failure means for TruckPlay (Microsoft's guidance: reload after the page's
 /// process exits or hangs, create the WebView again after the browser process exits; WebView2 restarts its
 /// other processes itself, and a frame's process is no concern of a page without frames).
 fn failure_of(kind: COREWEBVIEW2_PROCESS_FAILED_KIND) -> Option<Failure> {
@@ -977,6 +1105,122 @@ pub fn browsing_environment(user_data: &Path) -> Result<ICoreWebView2Environment
     create_environment(user_data, false)
 }
 
+/// Whether a process runs with the id `pid`.
+pub fn runs(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: a process opened only to ask whether it has ended, and closed again.
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else { return false };
+        let running = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+        let _ = CloseHandle(process);
+        running
+    }
+}
+
+/// A running process, as far as finding a browser left behind takes.
+#[derive(Clone, Debug)]
+struct Running {
+    pid: u32,
+    parent: u32,
+    name: String,
+}
+
+/// The WebView2 browsers in `all` whose program is gone (`command` gives a process's command line), of the profile
+/// `user_data`: the main one of each (its own helpers go with it), never one another running program started.
+fn left_browsers(all: &[Running], user_data: &str, command: impl Fn(u32) -> Option<String>) -> Vec<u32> {
+    let same = |text: &str| text.to_lowercase().replace('/', "\\");
+    let profile = same(user_data);
+    all.iter()
+        .filter(|process| process.name.eq_ignore_ascii_case("msedgewebview2.exe"))
+        .filter(|process| !all.iter().any(|other| other.pid == process.parent))
+        .filter(|process| {
+            command(process.pid).is_some_and(|line| {
+                let line = same(&line);
+                // A folder whose name only begins the same is another's.
+                let ours = line.split(&profile).skip(1).any(|after| !after.starts_with(|c: char| c.is_alphanumeric()));
+                ours && !line.contains("--type=")
+            })
+        })
+        .map(|process| process.pid)
+        .collect()
+}
+
+/// Ends the WebView2 browsers of the profile `user_data` whose program is gone (it crashed, or was ended): they hold the
+/// profile, and no new one starts on it.
+pub fn end_left_browsers(user_data: &Path) {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+    let all = running();
+    for pid in left_browsers(&all, &user_data.to_string_lossy(), command_line) {
+        // SAFETY: a process opened to end it, and closed again.
+        let ended = unsafe {
+            OpenProcess(PROCESS_TERMINATE, false, pid).and_then(|process| {
+                let ended = TerminateProcess(process, 1);
+                let _ = CloseHandle(process);
+                ended
+            })
+        };
+        crate::log!("a browser (WebView2, {pid}) left by a TruckPlay that's gone: ended ({ended:?})");
+    }
+}
+
+/// Every running process.
+fn running() -> Vec<Running> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    let mut all = Vec::new();
+    // SAFETY: a snapshot of our own, its entries written into a local of the size it's told, closed after.
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return all };
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+        while more {
+            let length = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            all.push(Running {
+                pid: entry.th32ProcessID,
+                parent: entry.th32ParentProcessID,
+                name: String::from_utf16_lossy(&entry.szExeFile[..length]),
+            });
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    all
+}
+
+/// A process's command line (`ntdll`'s `ProcessCommandLineInformation`, Windows 8.1 and later).
+fn command_line(pid: u32) -> Option<String> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, UNICODE_STRING};
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows::core::{s, w};
+    type Query = unsafe extern "system" fn(HANDLE, i32, *mut std::ffi::c_void, u32, *mut u32) -> i32;
+    const COMMAND_LINE: i32 = 60;
+    // SAFETY: ntdll's own function, of this signature; it writes a UNICODE_STRING and its text into our buffer (aligned
+    // for it), and says so by returning no error. The text it points at is read within that buffer alone.
+    unsafe {
+        let query: Query = std::mem::transmute(GetProcAddress(GetModuleHandleW(w!("ntdll.dll")).ok()?, s!("NtQueryInformationProcess"))?);
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buffer = vec![0u64; 8192];
+        let size = (buffer.len() * 8) as u32;
+        let status = query(process, COMMAND_LINE, buffer.as_mut_ptr().cast(), size, std::ptr::null_mut());
+        let _ = CloseHandle(process);
+        if status < 0 {
+            return None;
+        }
+        let text = &*buffer.as_ptr().cast::<UNICODE_STRING>();
+        let start = (text.Buffer.0 as usize).checked_sub(buffer.as_ptr() as usize)?;
+        (start + text.Length as usize <= size as usize)
+            .then(|| String::from_utf16_lossy(std::slice::from_raw_parts(text.Buffer.0, text.Length as usize / 2)))
+    }
+}
+
 /// Whether `error` is WebView2's "invalid state" (`HRESULT_FROM_WIN32(ERROR_INVALID_STATE)`): a browser of the same
 /// profile still running with other options, which starting again can't change. Microsoft's sample app starts WebView2
 /// again after any other failure.
@@ -989,7 +1233,7 @@ pub fn invalid_state(error: &Error) -> bool {
     code == Some(INVALID_STATE)
 }
 
-/// `autoplay`: pages play sound without being clicked first (WestPlay's own players, which play as the cab asks).
+/// `autoplay`: pages play sound without being clicked first (TruckPlay's own players, which play as the cab asks).
 fn create_environment(user_data: &Path, autoplay: bool) -> Result<ICoreWebView2Environment, Error> {
     let options = CoreWebView2EnvironmentOptions::default();
     // Chromium throttles or stops rendering for hidden or occluded windows; ours is never shown.
@@ -1054,6 +1298,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_browser_left_behind_is_told_from_the_others() {
+        let process = |pid, parent, name: &str| super::Running { pid, parent, name: name.into() };
+        let all = [
+            process(1, 0, "explorer.exe"),
+            process(10, 1, "truckplay.exe"),
+            // Ours, its program running; one whose program is gone, and its helper; another program's; another profile's.
+            process(11, 10, "msedgewebview2.exe"),
+            process(20, 99, "msedgewebview2.exe"),
+            process(21, 20, "msedgewebview2.exe"),
+            process(30, 98, "msedgewebview2.exe"),
+            process(40, 97, "msedgewebview2.exe"),
+            process(50, 96, "msedgewebview2.exe"),
+        ];
+        let ours = r#""C:\e\msedgewebview2.exe" --user-data-dir="C:\Users\a\Documents\TruckPlay\webview2\EBWebView""#;
+        let command = |pid| {
+            Some(match pid {
+                11 | 20 => ours.to_owned(),
+                21 => format!("{ours} --type=gpu-process"),
+                30 => r#""msedgewebview2.exe" --user-data-dir="C:\Users\a\Other""#.into(),
+                40 => ours.replace("webview2\\EB", "webview2-spotify\\EB").replace("webview2-", "webview2x"),
+                _ => return None,
+            })
+        };
+        assert_eq!(super::left_browsers(&all, r"c:/users/A/Documents/TruckPlay/webview2", command), [20]);
+    }
+
+    #[test]
+    fn a_process_that_runs_is_known_from_one_that_doesnt() {
+        assert!(super::runs(std::process::id()));
+        assert!(!super::runs(0));
+        assert!(!super::runs(0xffff_fff0));
+        assert!(super::running().iter().any(|process| process.pid == std::process::id()));
+    }
+
+    #[test]
     fn only_invalid_state_is_a_failure_starting_again_cant_help() {
         let code = |hresult: u32| windows::core::Error::from(windows::core::HRESULT(hresult as i32));
         let invalid: Error = Box::new(webview2_com::Error::WindowsError(code(0x8007_139F)));
@@ -1074,18 +1353,18 @@ mod tests {
         assert_eq!(host_of("about:blank"), "about:blank");
     }
 
-    /// A built cab page (`WESTPLAY_UI`: the folder with `cabin.html`, as installed) served and loaded as the
+    /// A built cab page (`TRUCKPLAY_UI`: the folder with `cabin.html`, as installed) served and loaded as the
     /// host does, and what it says: whether its scripts ran, and every error on the way.
     #[test]
-    #[ignore = "loads a built cab page (WESTPLAY_UI)"]
+    #[ignore = "loads a built cab page (TRUCKPLAY_UI)"]
     fn a_built_cab_page_runs() {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
-        let Some(ui) = std::env::var_os("WESTPLAY_UI") else { panic!("WESTPLAY_UI: the built UI's folder") };
+        let Some(ui) = std::env::var_os("TRUCKPLAY_UI") else { panic!("TRUCKPLAY_UI: the built UI's folder") };
         // SAFETY: COM on this test's own thread, once, before anything uses it.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
-        // A profile of its own, or the player's (WESTPLAY_PROFILE: WestPlay's `webview2` folder, WestPlay closed).
-        let user_data = std::env::var_os("WESTPLAY_PROFILE").map_or_else(
-            || std::env::temp_dir().join(format!("westplay-built-cab-{}", std::process::id())),
+        // A profile of its own, or the player's (TRUCKPLAY_PROFILE: TruckPlay's `webview2` folder, TruckPlay closed).
+        let user_data = std::env::var_os("TRUCKPLAY_PROFILE").map_or_else(
+            || std::env::temp_dir().join(format!("truckplay-built-cab-{}", std::process::id())),
             std::path::PathBuf::from,
         );
         let stage = Stage::new(1280, 720).unwrap();
@@ -1102,7 +1381,7 @@ mod tests {
         view.navigate("https://westplay.cabin/cabin.html").unwrap();
         // As the host goes on (crate::run): the maps' and the player's own looks' folders, mapped as the page loads.
         for (host, name) in [("westplay.maps", "maps"), ("westplay.customize", "customize")] {
-            let dir = std::env::temp_dir().join(format!("westplay-built-cab-{name}-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("truckplay-built-cab-{name}-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             view.map_folder_to_any_page(host, &dir).unwrap();
         }
@@ -1128,7 +1407,7 @@ mod tests {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
         // SAFETY: COM on this test's own thread, once, before anything uses it.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
-        let root = std::env::temp_dir().join(format!("westplay-cookies-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("truckplay-cookies-{}", std::process::id()));
         let site = root.join("site");
         std::fs::create_dir_all(&site).unwrap();
         std::fs::write(site.join("index.html"), "<!doctype html><title>cookies</title>").unwrap();
@@ -1154,7 +1433,7 @@ mod tests {
         assert_eq!(view.evaluate("document.cookie").unwrap(), "\"\"", "a cookie outlived the sign-out");
     }
 
-    /// The cab drawn on each of the PC's GPUs in turn (graphics.rs), in one profile, as when WestPlay moves
+    /// The cab drawn on each of the PC's GPUs in turn (graphics.rs), in one profile, as when TruckPlay moves
     /// it to another: each WebView2 started after the last one's browser has gone, the page's WebGL on the GPU
     /// asked for (its renderer names it). On a PC with one GPU it checks only that.
     #[test]
@@ -1163,7 +1442,7 @@ mod tests {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
         // SAFETY: COM on this test's own thread, once, before anything uses it.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
-        let profile = std::env::temp_dir().join(format!("westplay-gpu-{}", std::process::id()));
+        let profile = std::env::temp_dir().join(format!("truckplay-gpu-{}", std::process::id()));
         let pump = |seconds: f64| {
             let until = std::time::Instant::now() + std::time::Duration::from_secs_f64(seconds);
             while std::time::Instant::now() < until {
@@ -1210,7 +1489,7 @@ mod tests {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
         // SAFETY: COM on this test's own thread, once, before anything uses it.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
-        let root = std::env::temp_dir().join(format!("westplay-speakers-switch-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("truckplay-speakers-switch-{}", std::process::id()));
         let site = root.join("site");
         std::fs::create_dir_all(&site).unwrap();
         // Ten seconds of a 440 Hz tone, 16-bit mono at 44.1 kHz.
@@ -1236,7 +1515,7 @@ mod tests {
             format!(
                 "<!doctype html><audio id=a src=tone.wav loop></audio><audio id=b src=tone.wav loop></audio><script>{}\n\
                  let now = null\n\
-                 const cab = window.westplayCabSound(() => now)\n\
+                 const cab = window.truckplayCabSound(() => now)\n\
                  cab.speakers({speakers})\n\
                  cab.head({{ x: -0.47, y: 1.33, z: 0.32, heading: 0, pitch: 0 }})\n\
                  window.playFrom = (id) => {{ for (const e of document.querySelectorAll('audio')) e.pause(); now = document.getElementById(id); now.play(); cab.tick() }}\n\

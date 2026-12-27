@@ -12,13 +12,14 @@ export type SearchEngine = (typeof SEARCH_ENGINES)[number]
 /** Google, as an iPad's Safari starts. */
 export const DEFAULT_ENGINE: SearchEngine = 'google'
 
-/** Each engine's name (its own, in every language) and where it searches: its results page, the words in `key`. */
-const ENGINES: Record<SearchEngine, { name: string; results: string; key: string; hosts: string[] }> = {
-  google: { name: 'Google', results: 'https://www.google.com/search', key: 'q', hosts: ['google.'] },
-  yahoo: { name: 'Yahoo', results: 'https://search.yahoo.com/search', key: 'p', hosts: ['search.yahoo.'] },
-  bing: { name: 'Bing', results: 'https://www.bing.com/search', key: 'q', hosts: ['bing.com'] },
-  duckDuckGo: { name: 'DuckDuckGo', results: 'https://duckduckgo.com/', key: 'q', hosts: ['duckduckgo.com'] },
-  ecosia: { name: 'Ecosia', results: 'https://www.ecosia.org/search', key: 'q', hosts: ['ecosia.org'] },
+/** Each engine's name (its own, in every language) and where it searches: its results page, the words in `key`; and
+ * its own sites, whole names (another site's may hold the engine's: `google.com.example.net`). */
+const ENGINES: Record<SearchEngine, { name: string; results: string; key: string; host: RegExp }> = {
+  google: { name: 'Google', results: 'https://www.google.com/search', key: 'q', host: /^(www\.)?google\.(com|[a-z]{2}|com?\.[a-z]{2})$/ },
+  yahoo: { name: 'Yahoo', results: 'https://search.yahoo.com/search', key: 'p', host: /^([a-z]{2,3}\.)?search\.yahoo\.(com|co\.jp)$/ },
+  bing: { name: 'Bing', results: 'https://www.bing.com/search', key: 'q', host: /^((www|cn)\.)?bing\.com$/ },
+  duckDuckGo: { name: 'DuckDuckGo', results: 'https://duckduckgo.com/', key: 'q', host: /^((www|html|lite|safe|noai)\.)?duckduckgo\.com$/ },
+  ecosia: { name: 'Ecosia', results: 'https://www.ecosia.org/search', key: 'q', host: /^(www\.)?ecosia\.org$/ },
 }
 
 export function engineName(engine: SearchEngine): string {
@@ -87,7 +88,7 @@ export function shownAddress(url: string): Shown {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return { text: url, secure: false, search: false }
   const host = parsed.hostname.replace(/^www\./, '')
   for (const engine of Object.values(ENGINES)) {
-    if (!engine.hosts.some((name) => parsed.hostname.includes(name))) continue
+    if (!engine.host.test(parsed.hostname)) continue
     const words = parsed.searchParams.get(engine.key)
     if (words && (parsed.pathname === new URL(engine.results).pathname || parsed.pathname === '/search')) {
       return { text: words, secure, search: true }

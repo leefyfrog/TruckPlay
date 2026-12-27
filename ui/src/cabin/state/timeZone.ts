@@ -13,6 +13,9 @@ import { useLive } from './store'
  * own (the store's `clockShift`, which every clock shown adds: shared/host.ts `cabClock`).
  */
 
+/** How long after the countries couldn't be read they're asked for again, ms. */
+const AGAIN_MS = 5000
+
 /** Each grid (by its file's address), loaded once. */
 const grids = new Map<string, Promise<CountryGrid | null>>()
 
@@ -23,6 +26,11 @@ function loadGrid(url: string): Promise<CountryGrid | null> {
       .then((response) => (response.ok ? response.json() : null))
       .then(parseGrid)
       .catch(() => null)
+      .then((read) => {
+        // Not kept if it couldn't be read (being written, say): asked for again.
+        if (!read) grids.delete(url)
+        return read
+      })
     grids.set(url, grid)
   }
   return grid
@@ -36,6 +44,7 @@ export function followTimeZone(): () => void {
   // as each comes.
   let grid: CountryGrid | null = null
   let gridFrom: string | null | undefined
+  let again: ReturnType<typeof setTimeout> | undefined
   const apply = () => {
     const { timeZones, telemetry, clockShift } = useLive.getState()
     const shift = timeZones && grid && telemetry ? clockShiftAt(grid, telemetry.x, telemetry.z) : 0
@@ -50,6 +59,13 @@ export function followTimeZone(): () => void {
     const loaded = from ? await loadGrid(from) : null
     // Another map meanwhile: its own load sets it.
     if (gridFrom !== from) return
+    if (from && !loaded) {
+      // The clock stays as it was (no jump to the game's own zone) until the countries can be read.
+      gridFrom = undefined
+      clearTimeout(again)
+      again = setTimeout(() => void followMap(), AGAIN_MS)
+      return
+    }
     grid = loaded
     apply()
   }
@@ -59,6 +75,7 @@ export function followTimeZone(): () => void {
   return () => {
     stopLive()
     stopMap()
+    clearTimeout(again)
     useLive.setState({ clockShift: 0 })
   }
 }

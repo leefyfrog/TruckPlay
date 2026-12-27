@@ -136,6 +136,8 @@ interface Tile {
 }
 
 interface Level {
+  /** How many corners' indices were given to the graphics card: all of them, or those that show lying flat. */
+  count: number
   vertices: Int16Array
   indices: Uint16Array | Uint32Array
   array: WebGLVertexArrayObject | null
@@ -198,6 +200,24 @@ async function gunzipped(response: Response): Promise<ArrayBuffer | null> {
   return new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
 }
 
+/**
+ * The triangles of a model that show once it lies flat (3D buildings off): its walls, seen edge on from right above, are
+ * lines with nothing in them, and half of most buildings' triangles. `null` if that's none of them.
+ */
+export function flatTriangles<T extends Uint16Array | Uint32Array>(vertices: Int16Array, indices: T): T | null {
+  const kept = indices.slice() as T
+  let count = 0
+  for (let i = 0; i + 2 < indices.length; i += 3) {
+    const [a, b, c] = [indices[i] * 3, indices[i + 1] * 3, indices[i + 2] * 3]
+    const [ux, uz] = [vertices[b] - vertices[a], vertices[b + 2] - vertices[a + 2]]
+    const [vx, vz] = [vertices[c] - vertices[a], vertices[c + 2] - vertices[a + 2]]
+    if (ux * vz === uz * vx) continue
+    kept.set(indices.subarray(i, i + 3), count)
+    count += 3
+  }
+  return count === 0 ? null : (kept.subarray(0, count) as T)
+}
+
 /** A model's file (meshes.rs), or `null` if it isn't whole. */
 export function readModel(bytes: ArrayBuffer): Model | null {
   const view = new DataView(bytes)
@@ -214,7 +234,7 @@ export function readModel(bytes: ArrayBuffer): Model | null {
     const vertices = new Int16Array(bytes, at, vertexCount * 3)
     const indices =
       indexBytes === 2 ? new Uint16Array(bytes, vertexEnd, indexCount) : new Uint32Array(bytes, vertexEnd, indexCount)
-    levels.push({ vertices, indices, array: null, vertexBuffer: null, indexBuffer: null })
+    levels.push({ count: 0, vertices, indices, array: null, vertexBuffer: null, indexBuffer: null })
     at = indexEnd
   }
   return { unit, top, levels, used: 0 }
@@ -341,14 +361,20 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
     tiles.delete(key)
   }
 
-  function dropModel(id: number, model: Model) {
-    if (context) {
-      for (const level of model.levels) {
+  /** What a model has on the graphics card let go of: given again as it's next drawn. */
+  function forgetUploads(model: Model) {
+    for (const level of model.levels) {
+      if (context) {
         if (level.vertexBuffer) context.deleteBuffer(level.vertexBuffer)
         if (level.indexBuffer) context.deleteBuffer(level.indexBuffer)
         if (level.array) context.deleteVertexArray(level.array)
       }
+      Object.assign(level, { array: null, vertexBuffer: null, indexBuffer: null })
     }
+  }
+
+  function dropModel(id: number, model: Model) {
+    forgetUploads(model)
     models.delete(id)
   }
 
@@ -434,7 +460,9 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
     gl.enableVertexAttribArray(attributes.a_pos)
     gl.vertexAttribPointer(attributes.a_pos, 3, gl.SHORT, false, 6, 0)
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, level.indexBuffer)
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, level.indices, gl.STATIC_DRAW)
+    const indices = showing ? level.indices : flatTriangles(level.vertices, level.indices)
+    level.count = indices?.length ?? 0
+    if (indices) gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW)
     for (const name of ['a_at', 'a_yaw', 'a_scale', 'a_cap']) {
       gl.enableVertexAttribArray(attributes[name])
       gl.vertexAttribDivisor(attributes[name], 1)
@@ -518,6 +546,7 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
           const level = model.levels[near ? 0 : Math.min(1, model.levels.length - 1)]
           if (!level || level.indices.length === 0) continue
           if (!level.array) uploadLevel(gl, level)
+          if (level.count === 0) continue
           gl.bindVertexArray(level.array)
           gl.bindBuffer(gl.ARRAY_BUFFER, tile.buffer)
           const base = run.first * PLACING_BYTES
@@ -528,7 +557,7 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
           gl.uniform1f(uniforms.u_unit, model.unit)
           gl.uniform1f(uniforms.u_top, model.top)
           const type = level.indices instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT
-          gl.drawElementsInstanced(gl.TRIANGLES, level.indices.length, type, 0, run.count)
+          gl.drawElementsInstanced(gl.TRIANGLES, level.count, type, 0, run.count)
           drawn += run.count
         }
         if (tile.bridgeArray && !flat) {
@@ -545,6 +574,8 @@ export function buildingMeshes(map: maplibregl.Map, address: string, appearance:
   function setShown(shown: boolean) {
     if (shown === showing) return
     showing = shown
+    // Flat, only some of their triangles.
+    for (const model of models.values()) forgetUploads(model)
     looked = -Infinity
     map.triggerRepaint()
   }

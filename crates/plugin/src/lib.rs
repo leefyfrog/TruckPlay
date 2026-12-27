@@ -1,4 +1,4 @@
-//! WestPlay SCS SDK plugin (`westplay.dll`).
+//! TruckPlay SCS SDK plugin (`truckplay.dll`).
 //!
 //! Loaded by ETS2/ATS from `bin/win_x64/plugins`. The game calls `scs_telemetry_init` /
 //! `scs_telemetry_shutdown` on its main thread, possibly several times per process (`sdk reload`). Under
@@ -16,6 +16,7 @@ mod log;
 mod mod_mount;
 mod navigation;
 mod screens;
+mod scan;
 mod scs;
 mod telemetry;
 mod truckersmp;
@@ -26,7 +27,7 @@ use std::sync::OnceLock;
 
 use scs::{SCS_LOG_TYPE_MESSAGE, SCS_RESULT_OK, SCS_RESULT_UNSUPPORTED, TelemetryInitParamsV100};
 
-/// The game's id, as the SDK gave it at the first load (`eut2`, `ats`): which game's mod and files are WestPlay's
+/// The game's id, as the SDK gave it at the first load (`eut2`, `ats`): which game's mod and files are TruckPlay's
 /// here.
 static GAME_ID: OnceLock<String> = OnceLock::new();
 
@@ -72,7 +73,7 @@ unsafe fn init(version: u32, params: *const TelemetryInitParamsV100) -> i32 {
         let _ = GAME_ID.set(game_id.clone());
         let game_version = params.common.game_version;
         log!(
-            "westplay {} loaded: {game_name} ({game_id}), telemetry game version {}.{}, api {}.{}",
+            "truckplay {} loaded: {game_name} ({game_id}), telemetry game version {}.{}, api {}.{}",
             env!("CARGO_PKG_VERSION"),
             scs::major_version(game_version),
             scs::minor_version(game_version),
@@ -80,10 +81,17 @@ unsafe fn init(version: u32, params: *const TelemetryInitParamsV100) -> i32 {
             scs::minor_version(version),
         );
 
+        // The game waits for all of this (its window stands still after the player's OK on the SDK's question): the
+        // functions to hook are looked for meanwhile, on another thread.
+        let mut steps = Steps::new();
+        d3d::look_for_functions();
         telemetry::register(params);
+        steps.done("telemetry");
         camera::locate();
-        // WestPlay's screen mod, before the game mounts the profile's mods.
+        steps.done("camera");
+        // TruckPlay's screen mod, before the game mounts the profile's mods.
         mod_mount::mount(&game_id);
+        steps.done("mod");
 
         // Screen interaction is optional: without it the screens still work, they just can't be used.
         if let Err(e) = input::install() {
@@ -92,6 +100,7 @@ unsafe fn init(version: u32, params: *const TelemetryInitParamsV100) -> i32 {
         if let Err(e) = keyboard::install() {
             log!("keyboard hook install failed: {e}");
         }
+        steps.done("input");
         let status = match d3d::install().and_then(|()| hooks::enable_all()) {
             Ok(()) => {
                 log!("hooks enabled");
@@ -104,13 +113,44 @@ unsafe fn init(version: u32, params: *const TelemetryInitParamsV100) -> i32 {
             }
         };
 
+        steps.done("hooks");
+        log!("started in {steps}");
+
         if let Some(game_log) = params.common.log
-            && let Ok(message) = CString::new(format!("[westplay] {status}; log: {}", log::log_dir().display()))
+            && let Ok(message) = CString::new(format!("[truckplay] {status}; log: {}", log::log_dir().display()))
         {
             game_log(SCS_LOG_TYPE_MESSAGE, message.as_ptr());
         }
 
         SCS_RESULT_OK
+    }
+}
+
+/// How long each step of the plugin's start took, for its log.
+struct Steps {
+    started: std::time::Instant,
+    last: std::time::Instant,
+    said: String,
+}
+
+impl Steps {
+    fn new() -> Self {
+        let now = std::time::Instant::now();
+        Self { started: now, last: now, said: String::new() }
+    }
+
+    fn done(&mut self, step: &str) {
+        use std::fmt::Write;
+        let now = std::time::Instant::now();
+        let comma = if self.said.is_empty() { "" } else { ", " };
+        let _ = write!(self.said, "{comma}{step} {:.0}", (now - self.last).as_secs_f64() * 1000.0);
+        self.last = now;
+    }
+}
+
+impl std::fmt::Display for Steps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:.0} ms ({})", (self.last - self.started).as_secs_f64() * 1000.0, self.said)
     }
 }
 
@@ -140,7 +180,11 @@ unsafe fn shutdown() {
         bridge.plugin.game.store(0, std::sync::atomic::Ordering::Release);
         bridge.plugin.screen_frame.store(0, std::sync::atomic::Ordering::Release);
         bridge.plugin.cab_frame.store(0, std::sync::atomic::Ordering::Release);
+        bridge.plugin.unseen.store(0, std::sync::atomic::Ordering::Release);
         bridge.plugin.parking_frame.store(0, std::sync::atomic::Ordering::Release);
+        for blind in &bridge.plugin.blind_frames {
+            blind.store(0, std::sync::atomic::Ordering::Release);
+        }
         bridge.plugin.truck_supported.store(0, std::sync::atomic::Ordering::Release);
         bridge.plugin.screen_layout.store(0, std::sync::atomic::Ordering::Release);
         bridge.plugin.pointer.active.store(0, std::sync::atomic::Ordering::Release);

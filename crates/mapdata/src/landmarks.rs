@@ -7,7 +7,7 @@
 //! boat, a billboard, a wall or a tunnel, or a block of city with no building named after it (owner 2026-11-02,
 //! after "your filtering was wrong": PLAN.md, "True shapes").
 
-use std::collections::HashMap;
+use crate::fast::HashMap;
 
 use crate::buildings::model_box;
 use crate::files::GameFiles;
@@ -77,7 +77,7 @@ pub fn pick(map: &mut Map, name: &str, definitions: &mut Definitions, files: &Ga
         keep_picked(map, definitions);
         return;
     }
-    let mut placed: HashMap<u64, usize> = HashMap::new();
+    let mut placed: HashMap<u64, usize> = HashMap::default();
     for model in map.models.iter().filter(|model| definitions.landmark_candidates.contains_key(&model.model)) {
         *placed.entry(model.model).or_default() += 1;
     }

@@ -1,0 +1,114 @@
+/* The voice assistant's card (AssistantHud.tsx): at the top of the apps, as the volume's pill (shell/volumeHud.css). */
+
+.assistant-hud {
+  position: absolute;
+  left: var(--content-left, 170px);
+  right: 0;
+  top: 22px;
+  z-index: 4;
+  display: flex;
+  justify-content: center;
+  padding: 0 24px;
+  pointer-events: none;
+  --lg-arrival: 0;
+  translate: 0 -10px;
+  visibility: hidden;
+  transition:
+    --lg-arrival 220ms ease,
+    translate 220ms ease,
+    visibility 0s linear 220ms;
+}
+
+.assistant-hud.shown {
+  --lg-arrival: 1;
+  translate: 0 0;
+  visibility: visible;
+  transition-delay: 0s;
+}
+
+.assistant-card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  max-width: 760px;
+  min-height: 64px;
+  box-sizing: border-box;
+  padding: 10px 26px 10px 12px;
+  border-radius: 32px;
+  --glass: var(--keyboard-glass);
+  color: var(--text);
+  font-size: calc(22px * min(1.5, var(--text-scale, 1)));
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.assistant-mic {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--text) 16%, transparent);
+}
+
+.assistant-mic svg {
+  width: 26px;
+  height: 26px;
+}
+
+.assistant-mic.listening {
+  background: #0a84ff;
+  color: #fff;
+}
+
+.assistant-text small {
+  display: block;
+  opacity: 0.65;
+  font-size: 0.8em;
+}
+
+/* The 7" screens: narrower, the text a size down. */
+@container carplay (max-height: 520px) {
+  .assistant-hud {
+    top: 14px;
+    padding: 0 12px;
+  }
+
+  .assistant-card {
+    font-size: calc(16px * min(1.24, var(--text-scale, 1)));
+  }
+}
+
+.shell .notice-card {
+  pointer-events: auto;
+  padding: 10px 26px 10px 12px;
+  text-align: left;
+  font-size: calc(22px * min(1.5, var(--text-scale, 1)));
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+@container carplay (max-height: 520px) {
+  .shell .notice-card {
+    font-size: calc(16px * min(1.24, var(--text-scale, 1)));
+  }
+}
+
+/* In Maps on a route, under the turn and beside the trip: the turn is never covered. */
+.shell:has(.guidance-banner) .assistant-hud {
+  top: 176px;
+  justify-content: flex-end;
+  padding: 0 124px 0 0;
+}
+
+.shell:has(.guidance-banner) .assistant-card {
+  max-width: min(500px, 48%);
+}
+
+@container carplay (max-height: 520px) {
+  .shell:has(.guidance-banner) .assistant-hud {
+    top: 128px;
+    padding-right: 80px;
+  }
+}

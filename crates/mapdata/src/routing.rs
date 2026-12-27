@@ -1,4 +1,4 @@
-//! The road network as a route planner sees it, and WestPlay's own planner (PLAN.md: Navigation plan, B):
+//! The road network as a route planner sees it, and TruckPlay's own planner (PLAN.md: Navigation plan, B):
 //! the routes offered before Go, the one picked then handed to the game's GPS.
 //!
 //! The graph is written beside the map's tiles when the map is built, from what the map is drawn from:
@@ -19,7 +19,8 @@
 //! it ends on, and never goes through one on its way ([`Stage`]).
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BinaryHeap};
+use crate::fast::HashMap;
 use std::io::{self, Read, Write};
 
 use crate::files::{FileError, GameFiles};
@@ -172,7 +173,7 @@ pub fn build_telling(
     progress: &mut dyn FnMut(f32),
 ) -> Result<Graph, FileError> {
     let mut nodes: Vec<Node> = Vec::new();
-    let mut index: HashMap<u64, u32> = HashMap::new();
+    let mut index: HashMap<u64, u32> = HashMap::default();
     let mut node = |uid: u64| -> Option<u32> {
         if let Some(&found) = index.get(&uid) {
             return Some(found);
@@ -184,7 +185,7 @@ pub fn build_telling(
     };
     let mut ways: Vec<Way> = Vec::new();
     // Each junction model's lanes from end to end (its own node numbers), worked out once.
-    let mut movements: HashMap<u64, Vec<(usize, usize, f32)>> = HashMap::new();
+    let mut movements: HashMap<u64, Vec<(usize, usize, f32)>> = HashMap::default();
     // In token order: the file comes out the same each build.
     let mut ports: BTreeMap<u64, u32> = BTreeMap::new();
     let item_count = map.items.len();
@@ -345,7 +346,7 @@ fn junction_lanes(prefab: &crate::prefab::Prefab) -> Vec<(usize, usize, f32)> {
 /// out: setup/map.rs).
 fn ferry_connections(files: &GameFiles) -> Result<Vec<(u64, u64, f32)>, FileError> {
     let mut crossings: Vec<(u64, u64, f32)> = Vec::new();
-    let mut at: HashMap<(u64, u64), usize> = HashMap::new();
+    let mut at: HashMap<(u64, u64), usize> = HashMap::default();
     for name in files.list("/def/ferry/connection")? {
         if !name.ends_with(".sii") {
             continue;
@@ -400,7 +401,7 @@ impl Graph {
         let mut magic = [0u8; 4];
         input.read_exact(&mut magic)?;
         if &magic != MAGIC || read_u32(input)? != VERSION {
-            return Err(bad("not one this WestPlay reads"));
+            return Err(bad("not one this TruckPlay reads"));
         }
         let count = read_u32(input)? as usize;
         let mut nodes = Vec::with_capacity(count.min(1 << 24));
@@ -615,7 +616,7 @@ impl Graph {
         };
         // Searched way by way: each reached at its end at each stage, by the cost to there, and the way before it.
         let first = self.stage_at(from);
-        let mut best: HashMap<WayAt, (f32, Option<WayAt>)> = HashMap::new();
+        let mut best: HashMap<WayAt, (f32, Option<WayAt>)> = HashMap::default();
         let mut queue = BinaryHeap::new();
         for &way in self.leaving(from) {
             let Some(stage) = first.after(&self.ways[way as usize]) else { continue };
@@ -683,7 +684,7 @@ impl Graph {
     /// like one already offered (sharing most of its length) isn't offered again; nor is one found that way
     /// that takes far longer than the fastest.
     pub fn routes(&self, from: u32, to: u32, most: usize) -> Vec<(Plan, Route)> {
-        let none = HashMap::new();
+        let none = HashMap::default();
         let mut offered: Vec<(Plan, Route)> = Vec::new();
         let Some(fastest) = self.route(from, to, Plan::Fastest, &none) else { return offered };
         offered.push((Plan::Fastest, fastest));
@@ -698,7 +699,7 @@ impl Graph {
             }
         }
         // Others: each round, the roads of every route offered dearer, the fastest found again.
-        let mut penalty: HashMap<u32, f32> = HashMap::new();
+        let mut penalty: HashMap<u32, f32> = HashMap::default();
         for _ in 0..3 {
             if offered.len() >= most {
                 break;
@@ -727,7 +728,7 @@ impl Graph {
     /// motorway goes straight through). Each stretch off a motorway that comes back onto one within
     /// [`HOP_WITHIN`] is planned again at the roads' own costs, and the quicker way kept.
     fn straightened(&self, route: Route) -> Route {
-        let none = HashMap::new();
+        let none = HashMap::default();
         let motorway = |way: u32| {
             let way = &self.ways[way as usize];
             way.kind == Kind::Road && way.class == RoadClass::Motorway
@@ -768,7 +769,7 @@ impl Graph {
 
     /// How much of `a`'s length `b` shares (0 to 1).
     fn shared(&self, a: &Route, b: &Route) -> f32 {
-        let theirs: std::collections::HashSet<u32> = b.ways.iter().map(|&way| self.ways[way as usize].item).collect();
+        let theirs: crate::fast::HashSet<u32> = b.ways.iter().map(|&way| self.ways[way as usize].item).collect();
         let total: f32 = a.ways.iter().map(|&way| self.ways[way as usize].length).sum();
         if total <= 0.0 {
             return 1.0;
@@ -799,7 +800,7 @@ impl Graph {
     pub fn times(&self, from: u32, limit: f32, backwards: bool) -> HashMap<u32, f32> {
         // A route read backwards goes the same way through its stages: private ground, the open road, private ground.
         let first = self.stage_at(from);
-        let mut best: HashMap<(u32, Stage), f32> = HashMap::from([((from, first), 0.0)]);
+        let mut best: HashMap<(u32, Stage), f32> = HashMap::from_iter([((from, first), 0.0)]);
         let mut queue = BinaryHeap::from([Reverse((Order(0.0), from, first))]);
         while let Some(Reverse((Order(spent), node, stage))) = queue.pop() {
             if best.get(&(node, stage)).is_some_and(|&known| spent > known) {
@@ -817,7 +818,7 @@ impl Graph {
                 }
             }
         }
-        let mut nearest: HashMap<u32, f32> = HashMap::with_capacity(best.len());
+        let mut nearest: HashMap<u32, f32> = HashMap::with_capacity_and_hasher(best.len(), Default::default());
         for ((node, _), time) in best {
             let known = nearest.entry(node).or_insert(time);
             *known = known.min(time);
@@ -828,7 +829,7 @@ impl Graph {
     /// Of `a` and `b`, the two ends of a lane past a place, the one a route from `from` comes to last, so that it passes the
     /// place: the one the way to which goes through the other. `a` if neither's does.
     pub fn further_end(&self, from: u32, a: u32, b: u32) -> u32 {
-        let none = HashMap::new();
+        let none = HashMap::default();
         let goes_through = |to: u32, other: u32| {
             self.route(from, to, Plan::Fastest, &none).is_some_and(|route| route.ways.iter().any(|&way| self.ways[way as usize].to == other))
         };
@@ -910,7 +911,7 @@ impl Graph {
     /// How much longer (seconds) going from `from` to `to` takes by way of each of `stops`: there, and on
     /// from there, against straight there (`None`: a stop too far off to be worth it, or not reachable).
     pub fn detours(&self, from: u32, to: u32, stops: &[u32]) -> Vec<Option<f32>> {
-        let Some(straight) = self.route(from, to, Plan::Fastest, &HashMap::new()).map(|route| route.seconds) else {
+        let Some(straight) = self.route(from, to, Plan::Fastest, &HashMap::default()).map(|route| route.seconds) else {
             return vec![None; stops.len()];
         };
         // A stop more than half the trip again out of the way isn't one to offer a time for.
@@ -1021,7 +1022,7 @@ ferry_connection : conn.dover.calais
     #[test]
     fn plans_by_time_by_length_and_by_small_roads() {
         let graph = two_ways();
-        let none = HashMap::new();
+        let none = HashMap::default();
         let item = |route: &Route| route.ways.iter().map(|&w| graph.ways[w as usize].item).collect::<Vec<_>>();
         // The motorway: 12.8 km at 85 is quicker than 10 km at 55.
         assert_eq!(item(&graph.route(0, 2, Plan::Fastest, &none).unwrap()), [0, 1]);
@@ -1056,7 +1057,7 @@ ferry_connection : conn.dover.calais
         ways.push(lane(4, 2, 4));
         let graph = Graph::new(nodes, ways);
         let item = |route: &Route| route.ways.iter().map(|&w| graph.ways[w as usize].item).collect::<Vec<_>>();
-        let fastest = graph.route(5, 6, Plan::Fastest, &HashMap::new()).unwrap();
+        let fastest = graph.route(5, 6, Plan::Fastest, &HashMap::default()).unwrap();
         assert_eq!(item(&fastest), [5, 0, 1, 6]);
         // The motorway made dearer: the search hops off and back on…
         let dearer = fastest.ways.iter().map(|&way| (way, DEARER)).collect();
@@ -1079,7 +1080,7 @@ ferry_connection : conn.dover.calais
         ways.extend(road(2, 3, 2, 100.0, RoadClass::Local));
         ways.extend(road(1, 4, 3, 50.0, RoadClass::Local));
         let graph = Graph::new(nodes, ways);
-        let none = HashMap::new();
+        let none = HashMap::default();
         assert!(graph.route(0, 3, Plan::Shortest, &none).is_some());
         // From 3 back to 0 there's no lane through the junction the other way.
         assert!(graph.route(3, 0, Plan::Shortest, &none).is_none());
@@ -1108,12 +1109,12 @@ ferry_connection : conn.dover.calais
         });
         ways.extend(road(3, 2, 1, 1000.0, RoadClass::Local));
         let graph = Graph::new(nodes, ways);
-        let route = graph.route(0, 2, Plan::Fastest, &HashMap::new()).unwrap();
+        let route = graph.route(0, 2, Plan::Fastest, &HashMap::default()).unwrap();
         assert_eq!(route.ways.len(), 3);
         assert!((route.seconds - (1000.0 / (55.0 / 3.6) * 2.0 + 90.0 * 60.0 / DEFAULT_SCALE)).abs() < 0.1);
         // At ATS's scale, the crossing's minutes are fewer seconds on its ground.
         let ats = Graph::new(graph.nodes.clone(), graph.ways.clone()).with_scale(20.0);
-        let route = ats.route(0, 2, Plan::Fastest, &HashMap::new()).unwrap();
+        let route = ats.route(0, 2, Plan::Fastest, &HashMap::default()).unwrap();
         assert!((route.seconds - (1000.0 / (55.0 / 3.6) * 2.0 + 90.0 * 60.0 / 20.0)).abs() < 0.1);
     }
 
@@ -1142,7 +1143,7 @@ ferry_connection : conn.dover.calais
         });
         ways.extend(road(3, 1, 2, 1_000.0, RoadClass::Local));
         let graph = Graph::new(nodes, ways);
-        let route = graph.route(0, 1, Plan::Fastest, &HashMap::new()).unwrap();
+        let route = graph.route(0, 1, Plan::Fastest, &HashMap::default()).unwrap();
         let through: Vec<u32> = route.ways.iter().map(|&way| graph.ways[way as usize].item).collect();
         assert_eq!(through, [1, 9, 2], "by the ferry");
         let expected = 5_000.0 / (55.0 / 3.6) + 600.0 / DEFAULT_SCALE + 1_000.0 / (55.0 / 3.6);
@@ -1190,7 +1191,7 @@ ferry_connection : conn.dover.calais
     #[test]
     fn a_route_goes_into_private_roads_and_out_of_them_and_never_through_them() {
         let graph = private_ground();
-        let none = HashMap::new();
+        let none = HashMap::default();
         let item = |from, to| {
             let route = graph.route(from, to, Plan::Shortest, &none).unwrap();
             route.ways.iter().map(|&w| graph.ways[w as usize].item).collect::<Vec<_>>()

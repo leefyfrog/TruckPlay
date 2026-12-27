@@ -9,8 +9,13 @@
 //! France!, Italia, Beyond the Baltic Sea (which says `cargo` too), Road to the Black Sea, Iberia, West
 //! Balkans, Greece and Nordic Horizons are map expansions, bringing 15 to 41 cities each.
 
-use westplay_mapdata::archive::Archive;
-use westplay_mapdata::sii;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex};
+use std::time::SystemTime;
+
+use truckplay_mapdata::archive::Archive;
+use truckplay_mapdata::sii;
 
 use crate::game::Game;
 
@@ -59,6 +64,43 @@ pub fn from_manifest(archive: &str, manifest: Option<&str>, cities: usize) -> Dl
         name,
         steam_app: package.and_then(|unit| unit.get("steam_app_id")).map(str::to_owned),
         map: cities > 1 && package.is_some_and(|unit| unit.all("features").any(|feature| feature == "map")),
+    }
+}
+
+/// `game`'s DLC archives that say they bring something to its map (a map expansion, or a trailer pack with its factory's
+/// town), and the others. One whose manifest can't be read counts as the map's: a map prepared once too often, rather
+/// than one without its roads.
+pub fn by_map(game: &Game) -> (Vec<String>, Vec<String>) {
+    game.dlcs.iter().cloned().partition(|archive| brings_map(game, archive))
+}
+
+/// Whether a DLC archive says so, each looked into once while it's the same file (its size and time): this is asked at
+/// every look at the maps.
+fn brings_map(game: &Game, archive: &str) -> bool {
+    type Known = HashMap<PathBuf, ((u64, Option<SystemTime>), bool)>;
+    static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
+    let path = game.dir.join(format!("{archive}.scs"));
+    let Ok(metadata) = std::fs::metadata(&path) else { return true };
+    let stamp = (metadata.len(), metadata.modified().ok());
+    if let Some((known, map)) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get(&path)
+        && *known == stamp
+    {
+        return *map;
+    }
+    let manifest = Archive::open(&path)
+        .ok()
+        .and_then(|opened| opened.read(&format!("{archive}.manifest.sii")).ok().flatten())
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    let map = says_map(manifest.as_deref());
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).insert(path, (stamp, map));
+    map
+}
+
+fn says_map(manifest: Option<&str>) -> bool {
+    let units = manifest.map(sii::parse).unwrap_or_default();
+    match units.iter().find(|unit| unit.class == "dlc_package") {
+        Some(package) => package.all("features").any(|feature| feature == "map"),
+        None => true,
     }
 }
 
@@ -135,11 +177,13 @@ dlc_package : _nameless.dlc_balt {
         let flags = from_manifest("dlc_flags_tr", Some(FLAGS), 0);
         assert_eq!(flags.name, "Turkish Paint Jobs");
         assert!(!flags.map);
+        // Which of them the map is built from: the one that says so, and one that can't be read.
+        assert!(says_map(Some(EAST)) && !says_map(Some(FLAGS)) && says_map(None));
         // No manifest: its archive's name.
         assert_eq!(from_manifest("dlc_odd", None, 0).name, "dlc_odd");
     }
 
-    /// The real thing, on this PC: `cargo test -p westplay-setup -- --ignored --nocapture this_pcs_dlcs`
+    /// The real thing, on this PC: `cargo test -p truckplay-setup -- --ignored --nocapture this_pcs_dlcs`
     #[test]
     #[ignore = "looks at the PC's installs"]
     fn reads_this_pcs_dlcs() {

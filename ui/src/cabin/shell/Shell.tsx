@@ -10,8 +10,11 @@ import { Player } from '../apps/youtube/Player'
 import { holeMask, onlyHole, usePageHole } from '../apps/safari/hole'
 import { useYouTube } from '../apps/youtube/youtube'
 import { useYouTubeMusic } from '../apps/youtubeMusic/youtubeMusic'
+import { AssistantHud } from '../assistant/AssistantHud'
 import { Keyboard } from '../keyboard/Keyboard'
 import { useCabin, useLive } from '../state/store'
+import { FpsTestCover } from './FpsTestCover'
+import { NoticeHud } from './NoticeHud'
 import { Sidebar } from './Sidebar'
 import { startLiquidGlass } from './liquidGlass'
 import { useSidebarPeek } from './sidebarPeek'
@@ -76,14 +79,20 @@ export function Shell({ children, overlay, entering = false }: ShellProps) {
   }, [textSize])
   // Reduce Transparency (reduceTransparency.css), on <html> as well: every glass surface flat, those portalled out of
   // the apps and the screen changes' snapshots too.
-  const reduceTransparency = useCabin((state) => state.reduceTransparency)
+  const reduceTransparency = useCabin((state) => state.reduceTransparency || state.light)
   useLayoutEffect(() => {
     document.documentElement.classList.toggle('reduce-transparency', reduceTransparency)
   }, [reduceTransparency])
+  // Nobody can see the screen: its endless animations wait (shell.css), so no frame's drawn for them.
+  const watched = useLive((state) => state.watched && !state.resting)
+  useLayoutEffect(() => {
+    document.documentElement.classList.toggle('unwatched', !watched)
+  }, [watched])
   // Liquid Glass's lens and touch, for every glass surface as it comes (liquidGlass.ts).
-  useEffect(() => startLiquidGlass(), [])
+  // Flat, there's none to work out.
+  useEffect(() => (reduceTransparency ? undefined : startLiquidGlass()), [reduceTransparency])
 
-  // Handed to the truck (the sidebar's truck button, or the W shortcut): CarPlay shrinks into WestPlay's
+  // Handed to the truck (the sidebar's truck button, or the W shortcut): CarPlay shrinks into TruckPlay's
   // button and the truck's own screen shows; the button grows it back.
   const truckScreen = useCabin((state) => state.truckScreen)
   const button = returnButtonCentre(profile, insets.left, layout)
@@ -156,6 +165,9 @@ export function Shell({ children, overlay, entering = false }: ShellProps) {
           <Player />
           <Keyboard />
           <VolumeHud />
+          <AssistantHud />
+          <NoticeHud />
+          <FpsTestCover />
           <div ref={corners} className="screen-corners" aria-hidden />
         </div>
       </div>
@@ -187,12 +199,12 @@ export function Shell({ children, overlay, entering = false }: ShellProps) {
         type="button"
         className={truckScreen ? 'return-button shown' : 'return-button'}
         style={{ left: button.x - RETURN_BUTTON_SIZE / 2, top: button.y - RETURN_BUTTON_SIZE / 2 }}
-        aria-label="WestPlay"
+        aria-label="TruckPlay"
         aria-hidden={!truckScreen}
         tabIndex={truckScreen ? 0 : -1}
         onClick={() => useCabin.getState().setTruckScreen(false)}
       >
-        <img src="/westplay.png" alt="" />
+        <img src="/truckplay.png" alt="" />
       </button>
       {overlay}
       {/* Over everything, the cursor included: the image's outermost pixels, which the game repeats into

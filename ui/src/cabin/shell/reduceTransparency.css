@@ -4,8 +4,7 @@
    are iOS's own system backgrounds: dark #1c1c1e (secondary) and #2c2c2e (tertiary), light #f2f2f7 and #e5e5ea; a
    surface with a colour of its own keeps it, opaque. */
 
-:root.reduce-transparency *,
-:root.reduce-transparency::view-transition-group(sidebar) {
+:root.reduce-transparency * {
   backdrop-filter: none !important;
 }
 
@@ -55,6 +54,11 @@
 /* The map's blue guidance card (maps.css): its own colour, opaque. */
 :root.reduce-transparency .shell .guidance {
   --glass: rgb(10 112 235);
+}
+
+/* Black in the Maps app. */
+:root.reduce-transparency .shell .guidance.guidance-banner {
+  --glass: rgb(4 6 10);
 }
 
 /* Weather's cards over its sky (weather.css), YouTube's controls over its video (youtube.css), the keyboard's warning

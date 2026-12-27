@@ -2,7 +2,8 @@
 //! spans held at once. Kept, as it was, to check the grid in blocks against: the same sea and the same land, cell for
 //! cell and point for point (the review of 2026-11-11, M7).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
+use crate::fast::HashMap;
 
 use super::{Cell, Ground, Region, SeaOptions, Shape, group_holes, simplify_ring};
 use crate::geometry::Point;
@@ -437,7 +438,7 @@ fn trace<T: Copy + Into<f32>>(field: &[T], w: usize, h: usize, level: f32) -> Ve
         let t = ((level - a) / (b - a)).clamp(0.0, 1.0);
         [x as f32 + t * (x2 as f32 - x as f32), y as f32 + t * (y2 as f32 - y as f32)]
     };
-    let mut next: HashMap<Edge, Edge> = HashMap::new();
+    let mut next: HashMap<Edge, Edge> = HashMap::default();
     for y in 0..h - 1 {
         for x in 0..w - 1 {
             // Corners clockwise from the top left, and the edges between them in the same order.

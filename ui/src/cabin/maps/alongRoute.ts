@@ -23,6 +23,7 @@ export const REACH: Record<DestinationKind, number> = {
   ferry: 3000,
   train: 3000,
   city: 5000,
+  point: 1000,
 }
 
 /** A place along the route: how far along it from the truck, and how far off it (metres). */

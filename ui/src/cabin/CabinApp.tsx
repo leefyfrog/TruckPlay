@@ -1,14 +1,25 @@
+import { pauseMusicWithGame } from './apps/musicWithGame'
+import { webAppsPlayer } from './apps/webApps/webApps'
 import { useEffect, useState } from 'react'
-import { isInHost, postToHost } from '../shared/host'
+import { isInHost, type KeybindAction, postToHost } from '../shared/host'
 import { appleMusicPlayer, pauseAppleMusicWithGame } from './apps/music/pauseWithGame'
 import { BRIGHTNESS_STEP, keybinds, stepped } from './apps/keybinds'
+import { startClock } from './apps/clock/clock'
+import { startLoudness } from './apps/loudness'
 import { oneAtATime } from './apps/oneAtATime'
 import { pauseSpotifyWithGame, spotifyPlayer } from './apps/spotify/pauseWithGame'
 import { pauseYouTubeWithGame, youtubePlayer } from './apps/youtube/pauseWithGame'
 import { pauseYouTubeMusicWithGame, youtubeMusicPlayer } from './apps/youtubeMusic/pauseWithGame'
 import { pausePlayerWithGame, playerAppPlayer } from './apps/player/pauseWithGame'
+import { pauseRadioWithGame, radioPlayer } from './apps/radio/pauseWithGame'
+import { startHelpers } from './apps/truck/helpers'
 import { pauseSafariWithGame, safariPlayer } from './apps/safari/pauseWithGame'
 import { AppScreen } from './apps/AppScreen'
+import { usePageHole } from './apps/safari/hole'
+import { useYouTube } from './apps/youtube/youtube'
+import { useYouTubeMusic } from './apps/youtubeMusic/youtubeMusic'
+import { nextClusterView } from './state/clusterView'
+import { pressAssistant, receiveAssistant, tellAssistant } from './assistant/assistant'
 import { BootScreen } from './boot/BootScreen'
 import { Dashboard } from './dashboard/Dashboard'
 import { Home } from './home/Home'
@@ -19,10 +30,14 @@ import { installDragScroll } from './shell/dragScroll'
 import { Cursor } from './shell/Cursor'
 import { Shell } from './shell/Shell'
 import { showBrightness, showVolume } from './shell/volumeShown'
+import { followDriving } from './state/driving'
+import { whenTransitionEnds } from './state/launch'
 import { type Route, routeKey } from './state/navigation'
+import { ClusterTeller } from './state/ClusterTeller'
 import { nextPhaseAt, type PowerPhase } from './state/power'
 import { meterFrames } from './state/frameMeter'
-import { connectHost, useCabin, useLive } from './state/store'
+import { followRest } from './state/rest'
+import { connectHost, onAssistant, useCabin, useLive } from './state/store'
 import { useText } from './state/text'
 import { followTimeZone } from './state/timeZone'
 
@@ -33,7 +48,16 @@ import { followTimeZone } from './state/timeZone'
 const FOLLOW_POWER = isInHost() || new URLSearchParams(location.search).has('power')
 
 /** The cab's music players, and Safari's pages' sound (it plays one at a time with them, owner 2026-11-07). */
-const PLAYERS = [youtubePlayer, spotifyPlayer, appleMusicPlayer, youtubeMusicPlayer, playerAppPlayer, safariPlayer]
+const PLAYERS = [
+  youtubePlayer,
+  spotifyPlayer,
+  appleMusicPlayer,
+  youtubeMusicPlayer,
+  playerAppPlayer,
+  radioPlayer,
+  safariPlayer,
+  webAppsPlayer,
+]
 
 /** The in-cabin screen: the shell around the screen for the current route, after the boot sequence. */
 export function CabinApp() {
@@ -47,7 +71,17 @@ export function CabinApp() {
   useEffect(() => pauseAppleMusicWithGame(), [])
   useEffect(() => pauseYouTubeMusicWithGame(), [])
   useEffect(() => pausePlayerWithGame(), [])
+  useEffect(() => pauseRadioWithGame(), [])
   useEffect(() => pauseSafariWithGame(), [])
+  useEffect(() => pauseMusicWithGame(webAppsPlayer), [])
+  // The trip measured, and the driving's helpers (apps/truck/helpers.ts).
+  useEffect(() => {
+    startLoudness(PLAYERS)
+    return startHelpers()
+  }, [])
+  // Timers, alarms and the sleep timer (apps/clock/clock.ts); and what's shut while driving (state/driving.ts).
+  useEffect(() => startClock(), [])
+  useEffect(() => followDriving(), [])
   // One of them at a time: the newest to start plays on, the others pause (apps/oneAtATime.ts).
   useEffect(() => oneAtATime(PLAYERS), [])
   // The player's keybinds pressed in the game: the music's volume, or play/pause (apps/keybinds.ts).
@@ -58,6 +92,8 @@ export function CabinApp() {
   useEffect(() => followTruckersMp(), [])
   // The page's own frames while the game runs, for the host's performance line (state/frameMeter.ts).
   useEffect(() => meterFrames(), [])
+  // Nothing happening on it: the screen rests (state/rest.ts).
+  useEffect(() => followRest(), [])
   // The guidance shown, every 30 s with a route, for the host's log (maps/guidanceLog.ts).
   useEffect(() => logGuidance(), [])
   useEffect(() => routeClicksDuringTransitions(), [])
@@ -88,6 +124,7 @@ export function CabinApp() {
     >
       {/* The screen mounts when the power is on, and fades in after the boot. */}
       {powered && <Screens route={route} />}
+      {powered && <ClusterTeller />}
     </Shell>
   )
 }
@@ -97,9 +134,15 @@ export function CabinApp() {
  * stops it. */
 function followKeybinds(): () => void {
   const binds = keybinds(PLAYERS)
-  const stop = useLive.subscribe((live, before) => {
-    if (!live.keybind || live.keybind.count === before.keybind?.count) return
-    const { action } = live.keybind
+  const act = (action: KeybindAction) => {
+    if (action === 'assistant') {
+      pressAssistant()
+      return
+    }
+    if (action === 'clusterView') {
+      nextClusterView()
+      return
+    }
     if (action === 'brightnessDown' || action === 'brightnessUp') {
       const { brightness, setBrightness } = useCabin.getState()
       const level = stepped(brightness, action === 'brightnessUp' ? 1 : -1, BRIGHTNESS_STEP)
@@ -109,6 +152,11 @@ function followKeybinds(): () => void {
     }
     const shown = binds.press(action)
     if (shown) showVolume(shown.volume)
+  }
+  tellAssistant({ players: PLAYERS, press: act })
+  onAssistant(receiveAssistant)
+  const stop = useLive.subscribe((live, before) => {
+    if (live.keybind && live.keybind.count !== before.keybind?.count) act(live.keybind.action)
   })
   return () => {
     stop()
@@ -154,20 +202,30 @@ function usePowerClock() {
 /** Must match --switch-duration in shell/transitions.css. */
 const SWITCH_MS = 420
 
+/** Whether something shows through the screen (a video, a web page): its hole goes with the screen it's in, at once. */
+function seenThrough(): boolean {
+  return Boolean(useYouTube.getState().hole ?? useYouTubeMusic.getState().hole ?? usePageHole.getState().hole)
+}
+
+/** Whether a route's screen is the map: from one to the other it simply stays. */
+const isMap = (route: Route) => route.kind === 'dashboard' || (route.kind === 'app' && route.app === 'maps')
+
 /**
- * The screen for the route. Home and the Dashboard trade places live: the old one stays a moment, moving
- * and fading out while the new one comes in (shell/transitions.css). Any other change swaps at once; app
- * launches are animated by View Transitions (state/launch.ts). A press during a switch starts the next one
- * from wherever things are.
+ * The screen for the route, and for a moment the one it replaced. Home and the Dashboard trade places, the old one
+ * moving and fading out while the new one comes in (shell/transitions.css). An app opening grows over the screen left;
+ * one closing shrinks away over the new one (state/launch.ts). A press during a switch starts the next one from
+ * wherever things are. Each screen stays the one it was as it leaves (its key): nothing of it is built again.
  */
 function Screens({ route }: { route: Route }) {
   const [shown, setShown] = useState(route)
-  const [leaving, setLeaving] = useState<{ route: Route; to: 'home' | 'dashboard' } | null>(null)
+  const [leaving, setLeaving] = useState<{ route: Route; to: 'home' | 'dashboard' | 'under' | 'over' } | null>(null)
 
   // Adjusting state during render: the shown screen follows the route.
   if (routeKey(route) !== routeKey(shown)) {
     const betweenBases = shown.kind !== 'app' && route.kind !== 'app'
-    setLeaving(betweenBases ? { route: shown, to: route.kind as 'home' | 'dashboard' } : null)
+    if (betweenBases) setLeaving({ route: shown, to: route.kind as 'home' | 'dashboard' })
+    else if (seenThrough() || (isMap(shown) && isMap(route))) setLeaving(null)
+    else setLeaving({ route: shown, to: route.kind === 'app' ? 'under' : 'over' })
     setShown(route)
   }
 
@@ -176,30 +234,43 @@ function Screens({ route }: { route: Route }) {
   // its end. The timer is there only for an animation that never runs.
   useEffect(() => {
     if (!leaving) return
-    const timer = setTimeout(() => setLeaving(null), SWITCH_MS * 3)
-    return () => clearTimeout(timer)
+    let gone = false
+    const done = () => {
+      if (!gone) setLeaving(null)
+    }
+    if (leaving.to === 'under' || leaving.to === 'over') whenTransitionEnds(done)
+    const timer = setTimeout(done, SWITCH_MS * 3)
+    return () => {
+      gone = true
+      clearTimeout(timer)
+    }
   }, [leaving])
 
-  const switching = leaving ? ` to-${leaving.to}` : ''
-  return (
-    <>
-      {leaving && (
-        <div key={`out:${routeKey(leaving.route)}`} className={`screen-slot leaving${switching}`} aria-hidden>
-          <RouteScreen route={leaving.route} />
-        </div>
-      )}
-      <div
-        key={routeKey(shown)}
-        className={leaving ? `screen-slot entering${switching}` : 'screen-slot'}
-        // Its own animation, not one of its icons' (theirs bubble up here too).
-        onAnimationEnd={(event) => {
-          if (leaving && event.target === event.currentTarget) setLeaving(null)
-        }}
-      >
-        <RouteScreen route={shown} />
-      </div>
-    </>
+  const between = leaving?.to === 'home' || leaving?.to === 'dashboard'
+  const switching = between ? ` to-${leaving.to}` : ''
+  const left = leaving && (
+    <div
+      key={routeKey(leaving.route)}
+      className={`screen-slot leaving${switching}${leaving.to === 'over' ? ' left-over' : ''}`}
+      aria-hidden
+    >
+      <RouteScreen route={leaving.route} />
+    </div>
   )
+  const now = (
+    <div
+      key={routeKey(shown)}
+      className={between ? `screen-slot entering${switching}` : 'screen-slot'}
+      // Its own animation, not one of its icons' (theirs bubble up here too).
+      onAnimationEnd={(event) => {
+        if (between && event.target === event.currentTarget) setLeaving(null)
+      }}
+    >
+      <RouteScreen route={shown} />
+    </div>
+  )
+  // Closing, the app is over the screen it goes back to until it's gone (and under the sidebar, as it always is).
+  return <>{leaving?.to === 'over' ? [now, left] : [left, now]}</>
 }
 
 /** The screen of one route. */

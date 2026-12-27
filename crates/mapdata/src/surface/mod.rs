@@ -24,7 +24,8 @@ mod sort;
 pub(crate) mod tile;
 mod water;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use crate::fast::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -329,12 +330,12 @@ fn tunnel_roads(map: &Map, definitions: &Definitions) -> HashSet<usize> {
             _ => None,
         })
         .collect();
-    let mut parent: HashMap<u64, u64> = HashMap::new();
+    let mut parent: HashMap<u64, u64> = HashMap::default();
     for &(_, start, end, _) in &roofed {
         let (a, b) = (root(&mut parent, start), root(&mut parent, end));
         parent.insert(a, b);
     }
-    let mut runs: HashMap<u64, f32> = HashMap::new();
+    let mut runs: HashMap<u64, f32> = HashMap::default();
     for &(_, start, _, length) in &roofed {
         *runs.entry(root(&mut parent, start)).or_default() += length;
     }
@@ -384,8 +385,8 @@ fn on_the_map(item: &Item) -> bool {
 
 impl Classes {
     fn new(map: &Map, definitions: &Definitions, prefabs: &HashMap<u64, Arc<Prefab>>, reaches: &HashMap<u64, sort::LaneReach>, near: &[usize]) -> Self {
-        let mut node: HashMap<u64, RoadClass> = HashMap::new();
-        let mut rail: HashSet<u64> = HashSet::new();
+        let mut node: HashMap<u64, RoadClass> = HashMap::default();
+        let mut rail: HashSet<u64> = HashSet::default();
         for item in &map.items {
             if let ItemData::Road { look, start_node, end_node, .. } = &item.data
                 && let Some(look) = definitions.road_looks.get(look)
@@ -403,7 +404,7 @@ impl Classes {
         for n in rail {
             node.entry(n).or_insert(RoadClass::Rail);
         }
-        let mut on_node: HashMap<u64, Vec<usize>> = HashMap::new();
+        let mut on_node: HashMap<u64, Vec<usize>> = HashMap::default();
         for &index in near {
             if let Some((nodes, ..)) = prefab_nodes(&map.items[index]) {
                 for n in nodes {
@@ -411,7 +412,7 @@ impl Classes {
                 }
             }
         }
-        let mut beyond: HashMap<(u64, usize), RoadClass> = HashMap::new();
+        let mut beyond: HashMap<(u64, usize), RoadClass> = HashMap::default();
         for _ in 0..CLASS_ROUNDS {
             for &index in near {
                 let Some((nodes, origin, model)) = prefab_nodes(&map.items[index]) else { continue };
@@ -445,7 +446,7 @@ impl Classes {
         // From far, a short road that leads nowhere (it ends in a yard, or at nothing) is a driveway, whatever its class. A
         // place a way runs through, from a road to another, leads on: a motorway's service plaza.
         let shown = |look: &u64| definitions.road_looks.get(look).is_some_and(|l| l.class != RoadClass::Rail);
-        let mut used: HashMap<u64, usize> = HashMap::new();
+        let mut used: HashMap<u64, usize> = HashMap::default();
         for item in &map.items {
             if let ItemData::Road { look, start_node, end_node, .. } = &item.data
                 && shown(look)
@@ -458,7 +459,7 @@ impl Classes {
         for n in near.iter().filter_map(|&index| prefab_nodes(&map.items[index])).flat_map(|(nodes, ..)| nodes) {
             *used.entry(*n).or_default() += 1;
         }
-        let mut road_pieces: HashMap<u64, usize> = HashMap::new();
+        let mut road_pieces: HashMap<u64, usize> = HashMap::default();
         for &index in near {
             let Some((nodes, origin, model)) = prefab_nodes(&map.items[index]) else { continue };
             let (Some(prefab), Some(reach)) = (prefabs.get(&model), reaches.get(&model)) else { continue };
@@ -472,7 +473,7 @@ impl Classes {
                 }
             }
         }
-        let mut stubs: HashSet<usize> = HashSet::new();
+        let mut stubs: HashSet<usize> = HashSet::default();
         for _ in 0..STUB_ROUNDS {
             let mut joins = road_pieces.clone();
             for (index, item) in map.items.iter().enumerate() {
@@ -503,7 +504,7 @@ impl Classes {
             stubs.extend(found);
         }
         // Bits of the network joined to nothing bigger.
-        let mut parent: HashMap<u64, u64> = HashMap::new();
+        let mut parent: HashMap<u64, u64> = HashMap::default();
         let is_shown = |index: usize, item: &Item| match &item.data {
             ItemData::Road { look, .. } => shown(look) && on_the_map(item) && !stubs.contains(&index),
             _ => false,
@@ -527,7 +528,7 @@ impl Classes {
                 }
             }
         }
-        let mut lengths: HashMap<u64, f32> = HashMap::new();
+        let mut lengths: HashMap<u64, f32> = HashMap::default();
         for (index, item) in map.items.iter().enumerate() {
             if let ItemData::Road { start_node, length, .. } = &item.data
                 && is_shown(index, item)
@@ -549,7 +550,7 @@ impl Classes {
             })
             .collect();
         stubs.extend(fragments);
-        let mut far: HashMap<u64, RoadClass> = HashMap::new();
+        let mut far: HashMap<u64, RoadClass> = HashMap::default();
         for (index, item) in map.items.iter().enumerate() {
             if let ItemData::Road { look, start_node, end_node, .. } = &item.data
                 && !stubs.contains(&index)
@@ -627,7 +628,7 @@ impl Cells {
     pub(super) fn new(mut added: Vec<((i32, i32), u32)>) -> Self {
         // Stable: a cell's things stay in the order they were added.
         added.sort_by_key(|(cell, _)| *cell);
-        let mut parts = HashMap::new();
+        let mut parts = HashMap::default();
         let mut things = Vec::with_capacity(added.len());
         let mut at = 0;
         while at < added.len() {
@@ -809,7 +810,7 @@ impl Scene<'_> {
 
     /// Which of `extents` may lie over or under another.
     fn stacked(extents: &[Extent]) -> Vec<bool> {
-        let mut cells: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+        let mut cells: HashMap<(i32, i32), Vec<u32>> = HashMap::default();
         for (at, (_, b, ..)) in extents.iter().enumerate() {
             for x in (b[0] / STACK_CELL).floor() as i32..=(b[2] / STACK_CELL).floor() as i32 {
                 for z in (b[1] / STACK_CELL).floor() as i32..=(b[3] / STACK_CELL).floor() as i32 {
@@ -839,7 +840,7 @@ impl Scene<'_> {
         let extents = self.extents(items);
         let involved = Self::stacked(&extents);
         // What's joined to an item that may be raised takes part too: the surface going on from it isn't an edge.
-        let mut joined: HashMap<u64, Vec<u32>> = HashMap::new();
+        let mut joined: HashMap<u64, Vec<u32>> = HashMap::default();
         for (at, (index, ..)) in extents.iter().enumerate() {
             for node in self.ends(*index) {
                 joined.entry(node).or_default().push(at as u32);
@@ -856,7 +857,7 @@ impl Scene<'_> {
             }
         }
         let mut faces: Vec<Face> = Vec::new();
-        let mut rising = HashSet::new();
+        let mut rising = HashSet::default();
         for (at, (index, ..)) in extents.iter().enumerate() {
             if with_neighbours[at] {
                 let from = faces.len();
@@ -958,10 +959,13 @@ impl Scene<'_> {
                 let (classes, _) = self.classes.at_prefab(index, nodes, origin, prefab.nodes.len(), self.on_node);
                 let lanes = lane_classes(prefab, &sorted.reach, &classes);
                 let road = !sorted.is_place && classes.iter().any(Option::is_some);
-                // A face's class is its nearest lane's.
+                // A face's class is its nearest lane's, but the biggest road's with a lane over it: a smaller one
+                // crossing it doesn't take its middle.
+                const OVER: f32 = 2.75;
                 let class_of = |t: &sort::Triangle| -> RoadClass {
                     let m: [f32; 3] = std::array::from_fn(|k| (t[0][k] + t[1][k] + t[2][k]) / 3.0);
                     let mut best = (f32::INFINITY, None);
+                    let mut over: Option<RoadClass> = None;
                     for (lane, points) in sorted.lanes.iter().enumerate() {
                         let Some(class) = lanes[lane] else { continue };
                         for p in points {
@@ -969,9 +973,12 @@ impl Scene<'_> {
                             if d < best.0 {
                                 best = (d, Some(class));
                             }
+                            if d < OVER * OVER && class != RoadClass::Rail {
+                                over = over.max(Some(class));
+                            }
                         }
                     }
-                    best.1.unwrap_or(RoadClass::Local)
+                    over.or(best.1).unwrap_or(RoadClass::Local)
                 };
                 for (t, kind) in sorted.shown() {
                     let kind = match kind {
@@ -1450,7 +1457,7 @@ pub fn road_looks(files: &GameFiles) -> Looks {
 }
 
 /// Where each step of [`write`] starts, of the whole of it, by the time each took (the base map, 246 s, and ProMods 2.84,
-/// 319 s, normal effort, 2026-11-12, `WESTPLAY_MAP_PHASES`): the junctions sorted, then their lanes' reach and
+/// 319 s, normal effort, 2026-11-12, `TRUCKPLAY_MAP_PHASES`): the junctions sorted, then their lanes' reach and
 /// classes, the roads' sections and network, the tunnels, the road lines, the junctions' footprints and edge water, the
 /// blocks and service places; the heights; the block pass; the service areas' tiles; the raised roads. (The block pass
 /// told a ninth of it and the sorting nothing, two thirds and a fifth of the time: the review of 2026-11-11, M3.)
@@ -1498,10 +1505,10 @@ pub fn write(
         b[0] <= bounds[2] + margin && b[2] >= bounds[0] - margin && b[1] <= bounds[3] + margin && b[3] >= bounds[1] - margin
     };
     crate::phases::mark("surfaces: junction keys");
-    let mut keys: HashMap<usize, ModelKey> = HashMap::new();
+    let mut keys: HashMap<usize, ModelKey> = HashMap::default();
     let mut near: Vec<usize> = Vec::new();
-    let mut looks_alike: HashMap<(u64, u64), u64> = HashMap::new();
-    let mut alike: HashMap<(u64, u64), u64> = HashMap::new();
+    let mut looks_alike: HashMap<(u64, u64), u64> = HashMap::default();
+    let mut alike: HashMap<(u64, u64), u64> = HashMap::default();
     for (index, item) in map.items.iter().enumerate() {
         let ItemData::Prefab { model, variant, flags, parts, .. } = &item.data else { continue };
         if !overlaps(&item.bounds, 4000.0) {
@@ -1529,7 +1536,7 @@ pub fn write(
         keys.insert(index, ModelKey { model: *model, variant: *variant, look, corners: corner_models, parts: parts.clone() });
     }
     crate::phases::mark("surfaces: junction prefabs");
-    let mut prefabs: HashMap<u64, Arc<Prefab>> = HashMap::new();
+    let mut prefabs: HashMap<u64, Arc<Prefab>> = HashMap::default();
     for &index in &near {
         let Some((_, _, model)) = prefab_nodes(&map.items[index]) else { continue };
         if !prefabs.contains_key(&model)
@@ -1551,7 +1558,7 @@ pub fn write(
     // Keys sorted from the same pieces sort the same: each sorted once, by what it's sorted from (37% of the base
     // game's keys were the same as another's, owner 2026-11-06). Two threads on the same one at once both sort it
     // (the same), the first kept.
-    let by_pieces: Mutex<HashMap<u128, Arc<Sorted>>> = Mutex::new(HashMap::new());
+    let by_pieces: Mutex<HashMap<u128, Arc<Sorted>>> = Mutex::new(HashMap::default());
     let working = AtomicUsize::new(threads);
     let sorted_count = AtomicUsize::new(0);
     std::thread::scope(|scope| {
@@ -1594,7 +1601,7 @@ pub fn write(
     let sorted: HashMap<ModelKey, Arc<Sorted>> = sorted_list.into_inner().unwrap_or_else(|e| e.into_inner()).into_iter().collect();
     let reaches: HashMap<u64, sort::LaneReach> = prefabs.iter().map(|(model, prefab)| (*model, sort::lane_reach(prefab))).collect();
     let classes = Classes::new(map, definitions, &prefabs, &reaches, &near);
-    let mut on_node: HashMap<u64, Vec<usize>> = HashMap::new();
+    let mut on_node: HashMap<u64, Vec<usize>> = HashMap::default();
     for &index in &near {
         if let Some((nodes, ..)) = prefab_nodes(&map.items[index]) {
             for n in nodes {
@@ -1607,7 +1614,7 @@ pub fn write(
     progress(share::SECTIONS);
     let sections = roads::road_sections(map, definitions, &tables.looks);
     let by_index: HashMap<usize, roads::Section> = sections.iter().cloned().collect();
-    let mut road_ends: HashMap<u64, Vec<(usize, bool)>> = HashMap::new();
+    let mut road_ends: HashMap<u64, Vec<(usize, bool)>> = HashMap::default();
     for (index, _) in &sections {
         if let ItemData::Road { start_node, end_node, .. } = &map.items[*index].data {
             road_ends.entry(*end_node).or_default().push((*index, true));
@@ -1687,7 +1694,7 @@ pub fn write(
         tubes: &tubes,
         tunnels: &tunnels,
         road_ends: &road_ends,
-        drawings: Mutex::new(HashMap::new()),
+        drawings: Mutex::new(HashMap::default()),
         pools: &pools,
     };
     crate::phases::mark("surfaces: road lines");
@@ -1755,7 +1762,7 @@ pub fn write(
     // The service areas, and which blocks each is waiting for: its ground is worked out from the paving they find, as the
     // last of them is done with it.
     crate::phases::mark("surfaces: service places");
-    let mut places_in: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
+    let mut places_in: HashMap<(u32, u32), Vec<u32>> = HashMap::default();
     let mut gathering = Vec::new();
     for points in service::places(&service_points(map, &near, &keys, &prefabs, parking)) {
         let reach = service::reach_of(&points);

@@ -1,3 +1,4 @@
+import { onTick } from '../../state/stir'
 import { type CSSProperties, type PointerEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import type { PlayerSong } from '../../../shared/host'
 import { useText } from '../../state/text'
@@ -18,7 +19,7 @@ import {
 import './player.css'
 
 /**
- * Player (owner 2026-11-04): WestPlay's own player for the game's music folder, the song files the player put
+ * Player (owner 2026-11-04): TruckPlay's own player for the game's music folder, the song files the player put
  * there (one folder for all the game's profiles). The folder's songs in one list, Play and Shuffle over it; a song
  * without tags shows its file's name. At the foot the mini player; pressed, Now Playing rises over all. The host
  * lists and plays them (player.ts), through the truck's own speakers.
@@ -83,8 +84,7 @@ function usePosition(): number {
   const [now, setNow] = useState(() => performance.now())
   useEffect(() => {
     if (!playback?.playing) return
-    const timer = window.setInterval(() => setNow(performance.now()), 250)
-    return () => window.clearInterval(timer)
+    return onTick(() => setNow(performance.now()))
   }, [playback])
   return positionOf(playback, Math.max(now, playback?.at ?? 0))
 }

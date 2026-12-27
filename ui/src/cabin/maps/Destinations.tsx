@@ -1,14 +1,14 @@
-import { type CSSProperties, useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { formatTripDistance, formatTripTime } from '../../shared/format'
-import type { PlannedRoute, RouteAction, RouteAnswer } from '../../shared/host'
+import type { RouteAction } from '../../shared/host'
 import { useKeyboard } from '../keyboard/store'
 import { useLive } from '../state/store'
 import { type Strings, useText } from '../state/text'
 import { placesAhead } from './alongRoute'
-import { liveRouteProgress, showOfferedRoutes, showTraffic } from './liveMap'
+import { liveRouteProgress, showPlaceOnMap } from './liveMap'
 import { useMapScale } from './mapData'
-import { PlaceBadge } from './PlaceBadge'
+import { PinGlyph, PlaceBadge } from './PlaceBadge'
 import {
   type Destination,
   type DestinationKind,
@@ -21,12 +21,14 @@ import {
 } from './places'
 import { toLngLat } from './projection'
 import { useRecents } from './recents'
-import { askDetours, changeRoute, followRoute, planRoutes } from './routeChange'
-import { corridorOf, trafficAlong } from './traffic'
-import { setRouteCorridor, useTruckersMp } from './truckersmp'
+import { isSaved, toggleSaved, useSaved } from './saved'
+import { askDetours, changeRoute } from './routeChange'
+import { answerText, RouteChoices, useRouteOffer } from './RouteOffer'
+import { startChoosing } from './mapPanel'
+import { kindName as kindNameOf, useMapWords } from './words'
 
 /** The kinds Find nearby offers, in its order. */
-const NEARBY: DestinationKind[] = ['fuel', 'parking', 'service', 'hotel', 'company', 'dealer', 'ferry', 'city']
+const NEARBY: DestinationKind[] = ['company', 'fuel', 'parking', 'service', 'dealer', 'recruitment', 'hotel', 'ferry', 'city']
 
 /** How far the truck may move before the lists' distances are worked out again, metres. */
 const WHERE_STEP = 250
@@ -56,6 +58,8 @@ interface DestinationsProps {
   query: string
   /** The search field's id, to put the keyboard away when a list or a place is chosen. */
   field: string
+  /** A place whose card is up straight away (tapped, or chosen on the map). */
+  place?: Destination | null
   /** A route change the game made: what to tell the player (the panel closes). */
   onDone(message: string): void
 }
@@ -66,7 +70,7 @@ interface DestinationsProps {
  * matching. A place opens its card, whose button changes the game's own route (routeChange.ts): Go, or on a
  * route Add stop (a job's destination stays the job's).
  */
-export function Destinations({ query, field, onDone }: DestinationsProps) {
+export function Destinations({ query, field, place = null, onDone }: DestinationsProps) {
   const text = useText()
   const places = usePlaces()
   const from = useTruckAt()
@@ -77,7 +81,7 @@ export function Destinations({ query, field, onDone }: DestinationsProps) {
   const ahead = live && places ? placesAhead(places, live.spans, live.progress) : null
   const along = ahead ? new Map(ahead.map(({ place, along }) => [place, along])) : undefined
   const [kind, setKind] = useState<DestinationKind | null>(null)
-  const [chosen, setChosen] = useState<Destination | null>(null)
+  const [chosen, setChosen] = useState<Destination | null>(place)
   // Choosing a list or a place puts the keyboard away, as on the iPhone: what's chosen has the room.
   const choose = (place: Destination) => {
     useKeyboard.getState().detach(field)
@@ -122,7 +126,7 @@ export function Destinations({ query, field, onDone }: DestinationsProps) {
       <>
         <button type="button" className="destinations-back" onClick={() => setKind(null)}>
           <BackGlyph />
-          {text.destinations.nearby[kind]}
+          {nearbyName(kind, text)}
         </button>
         <PlaceList
           places={
@@ -166,12 +170,62 @@ function Home({
   const owned = useLive((state) => state.ownedGarages)
   const headquarters = useLive((state) => state.headquarters)
   const recents = useRecents((state) => state.places)
+  const saved = useSaved((state) => state.places)
   const { job, route } = useRouteState()
   const garages = ownGarages(places, owned, headquarters)
   const [ending, setEnding] = useState<string | null>(null)
+  const words = useMapWords()
 
   return (
     <>
+      <button type="button" className="destination-row choose-on-map" onClick={startChoosing}>
+        <span className="place-badge point">
+          <PinGlyph />
+        </span>
+        <span className="destination-name">{words.chooseOnMap}</span>
+        <Chevron />
+      </button>
+      {recents.length > 0 && (
+        <section>
+          <h3>
+            {text.destinations.recents}
+            <button type="button" className="destinations-forget" onClick={() => useRecents.getState().forget()}>
+              Clear
+            </button>
+          </h3>
+          <PlaceList places={recents.slice(0, RECENTS_SHOWN)} from={from} onChoose={onChoose} />
+        </section>
+      )}
+      {(garages.length > 0 || saved.length > 0) && (
+        <section>
+          <h3>{garages.length > 0 ? text.destinations.favourites : 'Saved'}</h3>
+          <div className="destinations-list">
+            {garages.map((garage) => (
+              <PlaceRow
+                key={garage.node}
+                place={garage}
+                title={garage.cityId === headquarters ? text.destinations.headquarters : text.destinations.yourGarage}
+                from={from}
+                onChoose={onChoose}
+              />
+            ))}
+            {saved.map((place) => (
+              <PlaceRow key={`${place.kind}:${place.node}`} place={place} from={from} onChoose={onChoose} />
+            ))}
+          </div>
+        </section>
+      )}
+      <section>
+        <h3>{route ? text.destinations.alongRoute : text.destinations.findNearby}</h3>
+        <div className="destinations-nearby">
+          {NEARBY.map((kind) => (
+            <button key={kind} type="button" onClick={() => onKind(kind)}>
+              <PlaceBadge kind={kind} />
+              <span>{nearbyName(kind, text)}</span>
+            </button>
+          ))}
+        </div>
+      </section>
       {route && !job && (
         <button
           type="button"
@@ -186,40 +240,24 @@ function Home({
         </button>
       )}
       {ending && <p className="destinations-note error">{ending}</p>}
-      {garages.length > 0 && (
-        <section>
-          <h3>{text.destinations.favourites}</h3>
-          {garages.map((garage) => (
-            <PlaceRow
-              key={garage.node}
-              place={garage}
-              title={garage.cityId === headquarters ? text.destinations.headquarters : text.destinations.yourGarage}
-              from={from}
-              onChoose={onChoose}
-            />
-          ))}
-        </section>
-      )}
-      <section>
-        <h3>{route ? text.destinations.alongRoute : text.destinations.findNearby}</h3>
-        <div className="destinations-nearby">
-          {NEARBY.map((kind) => (
-            <button key={kind} type="button" onClick={() => onKind(kind)}>
-              <PlaceBadge kind={kind} />
-              <span style={{ '--longest': longestWord(text.destinations.nearby[kind] ?? '') } as CSSProperties}>
-                {text.destinations.nearby[kind]}
-              </span>
-            </button>
-          ))}
-        </div>
-      </section>
-      {recents.length > 0 && (
-        <section>
-          <h3>{text.destinations.recents}</h3>
-          <PlaceList places={recents} from={from} onChoose={onChoose} />
-        </section>
-      )}
     </>
+  )
+}
+
+/** How many of the recent places show at once: the rest of the panel stays in reach. */
+const RECENTS_SHOWN = 4
+
+/** A kind of place's heading (Find nearby). */
+function nearbyName(kind: DestinationKind, text: Strings): string {
+  if (kind === 'recruitment' && text.locale.startsWith('en')) return 'Jobs'
+  return text.destinations.nearby[kind] ?? kindNameOf(kind, text)
+}
+
+export function Chevron() {
+  return (
+    <svg className="chevron" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="m9 5 7 7-7 7" />
+    </svg>
   )
 }
 
@@ -309,7 +347,7 @@ function PlaceRow({
   const text = useText()
   const scale = useMapScale()
   const mph = useLive((state) => state.mph)
-  const kindName = text.destinations.kinds[place.kind]
+  const kindName = kindNameOf(place.kind, text)
   const name = title ?? nameOf(place, kindName)
   // What it is and where, without saying either twice ("Garage · Bari", "Taranto · City"), and what it adds.
   const detail = [
@@ -329,6 +367,7 @@ function PlaceRow({
       ) : (
         from && <span className="destination-distance">{distanceText(place, from, text, scale, mph)}</span>
       )}
+      <Chevron />
     </button>
   )
 }
@@ -351,104 +390,48 @@ function PlaceCard({
   const scale = useMapScale()
   const mph = useLive((state) => state.mph)
   const remember = useRecents((state) => state.remember)
+  const kept = useSaved((state) => isSaved(state.places, place))
   const { job, route } = useRouteState()
-  const [asking, setAsking] = useState(false)
-  // Go first offers the routes there (Directions, as Apple Maps): WestPlay's own, the one picked then handed
-  // to the game's GPS (PLAN.md: Navigation plan, B). `finding` while they're planned.
-  const [directions, setDirections] = useState<
-    { id: number; routes: PlannedRoute[]; picked: number } | 'finding' | null
-  >(null)
-  // The routes offered go from the map with the card, their traffic with them.
-  useEffect(
-    () => () => {
-      showOfferedRoutes([], null)
-      showTraffic([])
-      setRouteCorridor(null)
-    },
-    [],
-  )
-  // Why the game didn't take it; each answer anew (a second press shows it again).
-  const [problem, setProblem] = useState<{ text: string; id: number } | null>(null)
-  const kindName = text.destinations.kinds[place.kind]
+  const [changing, setChanging] = useState(false)
+  // Go first offers the routes there (Directions, as Apple Maps).
+  const routes = useRouteOffer((message) => {
+    remember(place)
+    onDone(message)
+  })
+  const asking = changing || routes.asking
+  // Where it is, on the map beside the card.
+  useEffect(() => {
+    showPlaceOnMap(place.at)
+    return () => showPlaceOnMap(null)
+  }, [place])
+  const kindName = kindNameOf(place.kind, text)
   const name = nameOf(place, kindName)
   // Without a job: Go, and on a route also Add stop; on a job only stops.
   const actions: ('go' | 'addStop')[] = job ? ['addStop'] : route ? ['go', 'addStop'] : ['go']
 
   const offer = async () => {
-    setProblem(null)
-    setDirections('finding')
-    const { id, routes } = await planRoutes(place.node, place.also)
-    // None (a map built before WestPlay planned routes, no way there): straight to the game, as before.
-    if (routes.length === 0) {
-      setDirections(null)
-      await ask('go')
-      return
-    }
-    setDirections({ id, routes, picked: 0 })
-  }
-  const pick = (index: number) =>
-    setDirections((shown) => (typeof shown === 'object' && shown !== null ? { ...shown, picked: index } : shown))
-  // Their lines: straight through their map nodes, then along the roads and junctions as the route after Go once the
-  // host has read those (owner 2026-10-31: "too harsh, sometimes out of the road").
-  const offeredLines = useLive((state) => state.offeredLines)
-  const lines = useMemo(() => {
-    if (typeof directions !== 'object' || directions === null) return []
-    const drawn = offeredLines?.id === directions.id ? offeredLines.lines : []
-    return directions.routes.map((route, index) => drawn[index] ?? route.line)
-  }, [directions, offeredLines])
-  // On the map as they're offered or another is picked, once the card has its narrower Directions width (the
-  // map frames them beside it); a line tapped there picks it too.
-  useEffect(() => {
-    if (typeof directions !== 'object' || directions === null) return
-    showOfferedRoutes(lines, directions.picked, pick)
-  }, [directions, lines])
-  // TruckersMP: the traffic on the route previewed, from the other players along it (its corridor read every
-  // few seconds), anew with each read of them.
-  useEffect(() => {
-    if (typeof directions !== 'object' || directions === null) return
-    setRouteCorridor(corridorOf(lines[directions.picked] ?? []))
-  }, [directions, lines])
-  const playersAlong = useTruckersMp((state) => state.along)
-  useEffect(() => {
-    if (typeof directions !== 'object' || directions === null) return
-    showTraffic(trafficAlong(lines[directions.picked] ?? [], playersAlong))
-  }, [directions, lines, playersAlong])
-  const start = async () => {
-    if (typeof directions !== 'object' || directions === null) return
-    setAsking(true)
-    setProblem(null)
-    const { follows, answer } = await followRoute(directions.id, directions.picked)
-    setAsking(false)
-    if (follows || answer === 'ownWay') {
-      showOfferedRoutes([], null)
-      showTraffic([])
-      setRouteCorridor(null)
-      remember(place)
-      onDone(follows ? text.destinations.done.go : text.destinations.ownWay)
-    } else {
-      setProblem((last) => ({ text: answerText(answer as RouteAnswer, text), id: (last?.id ?? 0) + 1 }))
-    }
+    // None (a map built before TruckPlay planned routes, no way there): straight to the game, as before.
+    if (!(await routes.offer(place.node, place.also))) await ask('go')
   }
 
   const ask = async (action: RouteAction) => {
-    setAsking(true)
-    setProblem(null)
+    setChanging(true)
     // The route's distance and time left before a stop: what the stop adds is the difference after.
     const before = useLive.getState().telemetry
     const answer = await changeRoute(action, place.node)
     if (answer === 'done' && action === 'addStop' && before && before.navigationDistance > 0) {
       const added = await stopAdded(place, before, text)
-      setAsking(false)
+      setChanging(false)
       remember(place)
       onDone(added)
       return
     }
-    setAsking(false)
+    setChanging(false)
     if (answer === 'done') {
       remember(place)
       onDone(text.destinations.done[action])
     } else {
-      setProblem((last) => ({ text: answerText(answer, text), id: (last?.id ?? 0) + 1 }))
+      routes.fail(answer)
     }
   }
 
@@ -466,6 +449,23 @@ function PlaceCard({
             {[kindName !== name ? kindName : null, place.city !== name ? place.city : null].filter(Boolean).join(' · ')}
           </p>
         </div>
+        <button
+          type="button"
+          className="destination-save"
+          aria-label="Save"
+          aria-pressed={kept}
+          onClick={() => toggleSaved(place)}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="m12 3.6 2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8Z"
+              fill={kept ? 'currentColor' : 'none'}
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </button>
       </div>
       {along !== undefined ? (
         <p className="destination-away">
@@ -476,40 +476,21 @@ function PlaceCard({
           <p className="destination-away">{text.destinations.straightLine(distanceText(place, from, text, scale, mph))}</p>
         )
       )}
-      {problem && (
-        <p key={problem.id} className="destination-problem" role="status">
-          {problem.text}
+      {routes.problem && (
+        <p key={routes.problem.id} className="destination-problem" role="status">
+          {routes.problem.text}
         </p>
       )}
-      {directions === 'finding' && <p className="destination-away">{text.destinations.finding}</p>}
-      {typeof directions === 'object' && directions !== null && (
-        // The route in focus carries Go in its own row (owner 2026-10-21), moving to whichever is previewed.
-        <div className="directions">
-          {directions.routes.map((route, index) => (
-            <div key={index} className="direction" data-picked={index === directions.picked || undefined}>
-              <button type="button" className="direction-pick" onClick={() => pick(index)}>
-                <span className="direction-time">{formatTripTime((route.seconds * scale) / 60, text)}</span>
-                <span className="direction-detail">
-                  {text.destinations.plans[route.plan]} · {formatTripDistance(route.length * scale, text.decimal, mph)}
-                </span>
-              </button>
-              {index === directions.picked && (
-                <button type="button" className="direction-go" disabled={asking} onClick={start}>
-                  {text.destinations.go}
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-      {!(typeof directions === 'object' && directions !== null) && (
+      {routes.offered === 'finding' && <p className="destination-away">{text.destinations.finding}</p>}
+      <RouteChoices offer={routes} />
+      {(routes.offered === null || routes.offered === 'finding') && (
         <div className="destination-actions">
           {actions.map((action, index) => (
             <button
               key={action}
               type="button"
               className={index === 0 ? 'destination-action primary' : 'destination-action'}
-              disabled={asking || directions === 'finding'}
+              disabled={asking || routes.offered === 'finding'}
               onClick={() => (action === 'go' ? offer() : ask(action))}
             >
               {text.destinations[action]}
@@ -557,38 +538,10 @@ async function stopAdded(
   )
 }
 
-/** What the game's answer means for the player, when it wasn't done. */
-function answerText(answer: RouteAnswer, text: Strings): string {
-  switch (answer) {
-    case 'alreadyThere':
-      return text.destinations.alreadyThere
-    case 'full':
-      return text.destinations.full
-    case 'onJob':
-      return text.destinations.onJob
-    case 'unsupported':
-      return text.destinations.unsupported
-    case 'noAnswer':
-      return text.destinations.noAnswer
-    case 'elevated':
-      return text.destinations.elevated
-    case 'noSuchNode':
-    case 'unexpected':
-    case 'done':
-      return text.destinations.failed
-  }
-}
-
-function BackGlyph() {
+export function BackGlyph() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <path d="M15 5 8 12l7 7" />
     </svg>
   )
-}
-
-/** The letters in a label's longest word (or part of one, between soft hyphens, where it may break), for its
- * size to fit it on one line (maps.css: Find nearby). */
-function longestWord(label: string): number {
-  return Math.max(1, ...label.split(/[\s\u00ad]+/u).map((word) => Array.from(word).length))
 }

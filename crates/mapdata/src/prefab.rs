@@ -81,7 +81,7 @@ impl fmt::Display for PrefabError {
             Self::UnsupportedVersion(v) => {
                 write!(f, "prefab version {v} (only {OLDEST_VERSION} to {SUPPORTED_VERSION} are supported)")
             }
-            Self::OtherLayout(v) => write!(f, "prefab version {v} laid out in a way WestPlay doesn't read"),
+            Self::OtherLayout(v) => write!(f, "prefab version {v} laid out in a way TruckPlay doesn't read"),
             Self::OutOfBounds(error) => error.fmt(f),
             Self::BadNeighbour { point, neighbour } => write!(f, "map point {point} has neighbour {neighbour}"),
             Self::BadLength { curve, length } => write!(f, "lane {curve} is {length} m long"),
@@ -214,7 +214,7 @@ pub struct MapPoint {
     /// Extra width between the two directions, metres (a central reservation).
     pub lane_offset: f32,
     /// For area points: its colour (0 road, 1 light, 2 dark, 3 green, as map areas) and whether the game
-    /// draws it over roads (WestPlay's map doesn't: it would hide the roads through a filling station).
+    /// draws it over roads (TruckPlay's map doesn't: it would hide the roads through a filling station).
     pub area_color: u8,
     pub area_over_roads: bool,
     /// Part of the prefab's navigation graph: not drawn where the prefab has a drawn graph of its own
@@ -411,7 +411,7 @@ fn parse_unguarded(data: &[u8]) -> Result<Prefab, PrefabError> {
     }
     // The semaphores, by the id their lanes name them by: each's profile. Read only where the table holds records of
     // the size read (it runs to the spawn points'); otherwise no lane has one.
-    let mut semaphores = std::collections::HashMap::new();
+    let mut semaphores = crate::fast::HashMap::default();
     if spawn_point_offset.checked_sub(semaphore_offset) == Some(semaphore_count as usize * SEMAPHORE_SIZE) {
         for i in 0..semaphore_count as usize {
             let at = semaphore_offset + i * SEMAPHORE_SIZE;
@@ -485,6 +485,10 @@ fn distance_to_segment(point: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
 
 /// About a point every this many metres along a navigation curve.
 const PATH_STEP: f32 = 4.0;
+/// The longest way round a roundabout there may be, metres.
+const LONGEST_RING: f32 = 1500.0;
+/// How round a ring of lanes must be to be a roundabout ([`Prefab::ring`]).
+const ROUND: f32 = 0.52;
 /// The most points a lane is looked along: four times the longest real lane's (599 m: examples/prefab_curves,
 /// 2026-11-12), so a damaged length never makes billions.
 const MOST_PATH_STEPS: f32 = 4.0 * 600.0 / PATH_STEP;
@@ -547,7 +551,7 @@ impl Prefab {
 
     /// Whether the lanes of `chain` pass a barrier: a semaphore whose profile is one of `barriers` (a toll booth's, a
     /// border gate's: [`crate::world::Definitions::barriers`]).
-    pub fn passes_barrier(&self, chain: &[usize], barriers: &std::collections::HashSet<u64>) -> bool {
+    pub fn passes_barrier(&self, chain: &[usize], barriers: &crate::fast::HashSet<u64>) -> bool {
         chain.iter().filter_map(|&curve| self.curves.get(curve)?.semaphore).any(|profile| barriers.contains(&profile))
     }
 
@@ -631,44 +635,63 @@ impl Prefab {
         Some(points)
     }
 
-    /// Whether its lanes run round in a loop: a roundabout (a junction's lanes otherwise only lead on,
-    /// from its ends to its ends).
-    pub fn has_ring(&self) -> bool {
-        // Depth first, a curve met again while still on the way from it closes a loop.
-        #[derive(Clone, Copy, PartialEq)]
-        enum Seen {
-            Not,
-            OnTheWay,
-            Done,
-        }
-        let mut seen = vec![Seen::Not; self.curves.len()];
-        for first in 0..self.curves.len() {
-            if seen[first] != Seen::Not {
+    /// The roundabout the lane `on` is part of the ring of, as the ring's points once round from it; `None` where it isn't
+    /// one's. A junction may have a roundabout in it and ways that never touch it (a motorway under one, its slip roads
+    /// joining it): only the lanes round it are.
+    ///
+    /// Round and once round: lanes also lead back to themselves along an avenue with a turning place at either end, or
+    /// through the four loops of a cloverleaf, and neither is a roundabout.
+    pub fn ring(&self, on: usize) -> Option<Vec<[f32; 2]>> {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+        // The shortest way on from it back to it.
+        let mut reached: Vec<Option<(f32, usize)>> = vec![None; self.curves.len()];
+        let mut queue = BinaryHeap::from([Reverse((0u32, on))]);
+        let mut back = None;
+        while let Some(Reverse((bits, curve))) = queue.pop() {
+            // Lengths are never negative, so their bits order as they do.
+            let length = f32::from_bits(bits);
+            if curve == on && length > 0.0 {
+                back = Some(length);
+                break;
+            }
+            if length > LONGEST_RING || (curve != on && reached[curve].is_some_and(|(best, _)| length > best)) {
                 continue;
             }
-            let mut stack = vec![(first, 0)];
-            seen[first] = Seen::OnTheWay;
-            while let Some(&mut (curve, ref mut next)) = stack.last_mut() {
-                match self.curves[curve].next.get(*next).copied() {
-                    Some(on) => {
-                        *next += 1;
-                        match seen.get(on).copied() {
-                            Some(Seen::OnTheWay) => return true,
-                            Some(Seen::Not) => {
-                                seen[on] = Seen::OnTheWay;
-                                stack.push((on, 0));
-                            }
-                            _ => {}
-                        }
-                    }
-                    None => {
-                        seen[curve] = Seen::Done;
-                        stack.pop();
-                    }
+            for &next in &self.curves.get(curve)?.next {
+                let total = length + self.curves.get(next)?.length.max(0.01);
+                if reached[next].is_none_or(|(best, _)| total < best) {
+                    reached[next] = Some((total, curve));
+                    queue.push(Reverse((total.to_bits(), next)));
                 }
             }
         }
-        false
+        back?;
+        let mut round = vec![on];
+        while let Some((_, before)) = reached[*round.last()?]
+            && before != on
+            && round.len() <= self.curves.len()
+        {
+            round.push(before);
+        }
+        round.reverse();
+        let points: Vec<[f32; 2]> = round
+            .iter()
+            .flat_map(|&curve| {
+                let curve = &self.curves[curve];
+                let steps = (curve.length / PATH_STEP).ceil().clamp(1.0, 64.0) as usize;
+                curve.points(steps).into_iter().skip(1).map(|(at, _)| at)
+            })
+            .collect();
+        let (mut around, mut within) = (0.0, 0.0);
+        for (index, a) in points.iter().enumerate() {
+            let b = points[(index + 1) % points.len()];
+            around += (b[0] - a[0]).hypot(b[1] - a[1]);
+            within += (a[0] * b[1] - a[1] * b[0]) / 2.0;
+        }
+        // How round: 1 for a circle, 0.79 for a square, 0.5 for a street four times as long as it's wide.
+        let round = 4.0 * std::f32::consts::PI * within.abs() / (around * around).max(f32::EPSILON);
+        (round > ROUND).then_some(points)
     }
 }
 

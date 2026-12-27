@@ -4,7 +4,7 @@
 //! page, its sound through the truck's own speakers as the music services' is (`cab_sound.js`).
 //!
 //! Listed off the host's thread (reading tags takes a while with many songs), again whenever the folder
-//! changes. Covers come from the songs' tags, kept in WestPlay's data folder for the cab to show
+//! changes. Covers come from the songs' tags, kept in TruckPlay's data folder for the cab to show
 //! (`https://westplay.music-covers/`); the songs themselves are served to the player's page from the folder as
 //! it is (`https://westplay.music/`). Nothing is copied, moved or written in the game's folder.
 
@@ -17,8 +17,8 @@ use std::time::{Duration, SystemTime};
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::picture::{MimeType, PictureType};
 use lofty::tag::Accessor;
-use westplay_setup::game::Kind;
-use westplay_setup::places;
+use truckplay_setup::game::Kind;
+use truckplay_setup::places;
 
 use crate::speakers::{self, Equalizer, Head, Speaker};
 use crate::webview::{self, OffscreenWebView, Stage};
@@ -197,7 +197,7 @@ impl FolderWatch {
     pub fn start(covers: PathBuf) -> Self {
         let (games, game_changes) = mpsc::channel::<Kind>();
         let (lists, listed) = mpsc::channel();
-        let _ = std::thread::Builder::new().name("westplay-music-folder".into()).spawn(move || {
+        let _ = std::thread::Builder::new().name("truckplay-music-folder".into()).spawn(move || {
             let mut kind = Kind::Ets2;
             let mut folder = folder_of(kind);
             let mut seen: Option<(Option<PathBuf>, Files)> = None;
@@ -388,18 +388,40 @@ impl Player {
         page_dir: &Path,
         music: Option<&Path>,
     ) -> Result<Self, webview::Error> {
-        let view = OffscreenWebView::new(stage, width, height, user_data)?;
-        view.log_as("player")?;
-        view.show(false)?;
-        stage.add(&view, false)?;
-        view.add_startup_script(concat!(include_str!("cab_sound.js"), "\n", include_str!("music_folder.js")))?;
+        const SCRIPT: &str = concat!(include_str!("cab_sound.js"), "\n", include_str!("music_folder.js"));
+        let player = Self::open(stage, width, height, user_data, "player", SCRIPT)?;
         let _ = std::fs::create_dir_all(page_dir);
         let _ = std::fs::write(page_dir.join("index.html"), "<!doctype html><meta charset=\"utf-8\"><title>Player</title>");
-        view.map_folder(PAGE_HOST, page_dir)?;
-        let player = Self { view, told: RefCell::default() };
+        player.view.map_folder(PAGE_HOST, page_dir)?;
         player.serve(music)?;
         player.view.navigate(&format!("https://{PAGE_HOST}/index.html"))?;
         Ok(player)
+    }
+
+    /// A WebView for a player's page of TruckPlay's own (this one, the radio's), hidden under the cabin page, `script` in
+    /// it, no page yet.
+    pub fn open(
+        stage: &Stage,
+        width: u32,
+        height: u32,
+        user_data: &Path,
+        name: &'static str,
+        script: &str,
+    ) -> Result<Self, webview::Error> {
+        let view = OffscreenWebView::new(stage, width, height, user_data)?;
+        view.log_as(name)?;
+        view.show(false)?;
+        stage.add(&view, false)?;
+        view.add_startup_script(script)?;
+        Ok(Self { view, told: RefCell::default() })
+    }
+
+    pub fn navigate(&self, address: &str) -> windows::core::Result<()> {
+        self.view.navigate(address)
+    }
+
+    pub fn post(&self, message: &str) -> windows::core::Result<()> {
+        self.view.post_json(message)
     }
 
     /// The music folder whose songs it plays (none: the game's folder isn't known, nothing is served).
@@ -465,24 +487,32 @@ impl Player {
 
     /// What the page said since the last call.
     pub fn take_reports(&self) -> Vec<Report> {
-        let mut reports = Vec::new();
+        let (spectrum, said) = self.take_said();
+        let playbacks = said.into_iter().filter_map(|value| {
+            let playback = value.get("playback")?.clone();
+            Some(Report::Playback(serde_json::from_value::<Playback>(playback).ok().map(Box::new)))
+        });
+        spectrum.into_iter().map(Report::Spectrum).chain(playbacks).collect()
+    }
+
+    /// What the page said since the last call: the music's spectrum, and the rest as it is. One that loaded anew is told
+    /// the cab again.
+    pub fn take_said(&self) -> (Vec<Vec<u8>>, Vec<serde_json::Value>) {
+        let (mut spectrum, mut said) = (Vec::new(), Vec::new());
         for message in self.view.take_page_messages() {
             if let Some(bars) = speakers::read_spectrum(&message) {
-                reports.push(Report::Spectrum(bars));
+                spectrum.push(bars);
                 continue;
             }
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&message) else { continue };
             if value.get("ready").and_then(serde_json::Value::as_bool) == Some(true) {
-                // A page loaded anew: the cab as it is.
                 for told in self.told.borrow().messages.iter().flatten() {
                     let _ = self.view.post_json(told);
                 }
-            } else if let Some(playback) = value.get("playback") {
-                let playback = serde_json::from_value::<Playback>(playback.clone()).ok().map(Box::new);
-                reports.push(Report::Playback(playback));
             }
+            said.push(value);
         }
-        reports
+        (spectrum, said)
     }
 
     /// Whether the WebView failed since the last call (it's then closed and started again when needed).
@@ -539,7 +569,7 @@ mod tests {
 
     #[test]
     fn lists_a_folder_without_tags_by_its_files_names() {
-        let dir = std::env::temp_dir().join(format!("westplay-music-folder-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("truckplay-music-folder-{}", std::process::id()));
         let covers = dir.join("covers");
         let music = dir.join("music");
         std::fs::create_dir_all(&music).unwrap();
@@ -554,15 +584,15 @@ mod tests {
     }
 
     /// The player's own music folder, read as Player lists it (nothing written there): run by hand,
-    /// `cargo test -p westplay-host real_music_folder -- --ignored --nocapture`.
+    /// `cargo test -p truckplay-host real_music_folder -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn real_music_folder() {
-        // Another folder to read instead: `WESTPLAY_MUSIC_FOLDER`.
-        let folder = std::env::var_os("WESTPLAY_MUSIC_FOLDER")
+        // Another folder to read instead: `TRUCKPLAY_MUSIC_FOLDER`.
+        let folder = std::env::var_os("TRUCKPLAY_MUSIC_FOLDER")
             .map(PathBuf::from)
             .unwrap_or_else(|| folder_of(Kind::Ets2).expect("the game's Documents folder"));
-        let covers = std::env::temp_dir().join(format!("westplay-real-covers-{}", std::process::id()));
+        let covers = std::env::temp_dir().join(format!("truckplay-real-covers-{}", std::process::id()));
         let started = std::time::Instant::now();
         let songs = read(&folder, &covers);
         println!("{} songs in {} ms ({})", songs.len(), started.elapsed().as_millis(), folder.display());
@@ -572,7 +602,7 @@ mod tests {
         println!("{tagged} with a title, {timed} with a length, {covered} with a cover");
         let kinds: BTreeSet<_> = songs.iter().filter_map(|song| song.file.rsplit('.').next()).map(str::to_lowercase).collect();
         println!("kinds: {kinds:?}");
-        if std::env::var_os("WESTPLAY_MUSIC_FOLDER").is_some() {
+        if std::env::var_os("TRUCKPLAY_MUSIC_FOLDER").is_some() {
             println!("{}", folder_message(Some(&folder), &songs));
         }
         let _ = std::fs::remove_dir_all(&covers);

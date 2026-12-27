@@ -1,6 +1,6 @@
 //! Which GPU the cab is drawn on. WebView2 draws on the GPU Windows lists first, which on most laptops is
 //! the integrated one, while the game runs on the other: every frame was then drawn on the weak GPU and
-//! copied across to the game's. So WestPlay picks the GPU and tells WebView2 (Chromium's
+//! copied across to the game's. So TruckPlay picks the GPU and tells WebView2 (Chromium's
 //! `--use-adapter-luid`, its LUID's two halves in decimal: measured with Edge, the same engine, moving its
 //! drawing from one GPU to another): the game's once it runs, before that Windows' high-performance GPU; or
 //! the one the player chose in the companion, if it's there. A different GPU than the one WebView2 was
@@ -22,6 +22,9 @@ pub struct Adapter {
     pub name: String,
     #[serde(skip)]
     pub luid: LUID,
+    /// Its own memory, bytes.
+    #[serde(skip)]
+    pub memory: u64,
 }
 
 /// The PC's GPUs (not Windows' software one), the high-performance ones first, as Windows ranks them.
@@ -48,7 +51,7 @@ pub fn adapters() -> Vec<Adapter> {
         let twins = adapters.iter().filter(|a| a.id.split('#').next() == Some(pci.as_str())).count();
         let id = if twins == 0 { pci } else { format!("{pci}#{}", twins + 1) };
         let name = String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').trim().to_string();
-        adapters.push(Adapter { id, name, luid: desc.AdapterLuid });
+        adapters.push(Adapter { id, name, luid: desc.AdapterLuid, memory: desc.DedicatedVideoMemory as u64 });
     }
     adapters
 }
@@ -107,11 +110,13 @@ mod tests {
                 id: "10de:2702:00000000:161".into(),
                 name: "NVIDIA GeForce RTX 4080 SUPER".into(),
                 luid: luid(0x10e61),
+                memory: 0,
             },
             Adapter {
                 id: "1002:164e:00000000:197".into(),
                 name: "AMD Radeon(TM) Graphics".into(),
                 luid: luid(0x11deb),
+                memory: 0,
             },
         ]
     }
@@ -129,7 +134,7 @@ mod tests {
         assert_eq!(pick(None, None, radeon), Some(0x11deb));
         // The player's choice wins, even over the game's.
         assert_eq!(pick(Some("1002:164e:00000000:197"), nvidia, nvidia), Some(0x11deb));
-        // A chosen GPU that's gone (unplugged), or a LUID not listed (a stale one): WestPlay picks.
+        // A chosen GPU that's gone (unplugged), or a LUID not listed (a stale one): TruckPlay picks.
         assert_eq!(pick(Some("10de:0000:00000000:1"), radeon, None), Some(0x11deb));
         assert_eq!(pick(None, Some(luid(0x99)), Some(luid(0x98))), Some(0x10e61));
         assert_eq!(choose(None, None, None, &[]), None);

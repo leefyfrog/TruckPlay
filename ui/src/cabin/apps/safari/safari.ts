@@ -1,11 +1,13 @@
 import { create } from 'zustand'
-import { createJSONStorage, persist } from 'zustand/middleware'
+import { toStep } from '../../state/zoom'
+import { persist } from 'zustand/middleware'
+import { keptStorage } from '../../state/keptStorage'
 import { isInHost, postToHost, type SafariCommand, type SafariDialog, type SafariTabState } from '../../../shared/host'
 import { addressFor, DEFAULT_ENGINE, isSearchEngine, type SearchEngine, siteOf } from './address'
 
 /**
  * Safari (owner 2026-11-07): the web in the cab, in iPad Safari's look. Each tab's page is the host's
- * (`westplay_host::safari`), shown under the cab where the app leaves room for it (WebPage.tsx); this keeps
+ * (`truckplay_host::safari`), shown under the cab where the app leaves room for it (WebPage.tsx); this keeps
  * what Safari keeps: the open tabs, the history and the search engine (the owner's choices: no favourites), and
  * follows each page as the host says it is. A site's sign-in and cookies are the host's browser's own.
  */
@@ -31,11 +33,14 @@ export type TabBarLayout = 'separate' | 'compact'
 /** The most visits History keeps (the oldest go first). */
 export const HISTORY_MOST = 2000
 
-/** Where the host numbers a tab a page opened from (`westplay_host::safari::OPENED_FROM`): the cab's are under it. */
+/** Where the host numbers a tab a page opened from (`truckplay_host::safari::OPENED_FROM`): the cab's are under it. */
 const OPENED_FROM = 2 ** 30
 
 /** A page's zoom, as Safari's page menu offers it. */
 export const ZOOMS = [0.5, 0.75, 0.85, 1, 1.15, 1.25, 1.5, 1.75, 2, 2.5, 3] as const
+
+/** Every site's sizes, percent (Settings › Scanari). */
+export const PAGE_SIZES = [60, 75, 85, 100, 115, 130, 150, 175, 200] as const
 
 interface SafariState {
   /** The open tabs, in the tab bar's order. */
@@ -46,6 +51,8 @@ interface SafariState {
   engine: SearchEngine
   /** Each site's zoom chosen in the page menu (1: as the page is). */
   zooms: Record<string, number>
+  /** Every site's size, percent (Settings › Scanari): each site's own zoom goes on top. */
+  pageSize: number
   /** The tab bar's layout (Settings › Safari › Tabs, as an iPad's): Separate (the tabs in a bar of their own, under
    * the toolbar) or Compact (the tabs in the toolbar, the one shown its address field). */
   tabBar: TabBarLayout
@@ -79,6 +86,7 @@ export const useSafari = create<SafariState>()(
       history: [],
       engine: DEFAULT_ENGINE,
       zooms: {},
+      pageSize: 100,
       tabBar: 'separate',
       pageColour: true,
       nextId: 1,
@@ -93,13 +101,14 @@ export const useSafari = create<SafariState>()(
     {
       name: 'westplay.safari',
       version: 1,
-      storage: createJSONStorage(() => localStorage),
+      storage: keptStorage(),
       partialize: (state) => ({
         tabs: state.tabs,
         active: state.active,
         history: state.history,
         engine: state.engine,
         zooms: state.zooms,
+        pageSize: state.pageSize,
         tabBar: state.tabBar,
         pageColour: state.pageColour,
         nextId: state.nextId,
@@ -127,6 +136,7 @@ export const useSafari = create<SafariState>()(
           history: Array.isArray(stored.history) ? stored.history.filter(isVisit).slice(-HISTORY_MOST) : [],
           engine: isSearchEngine(stored.engine) ? stored.engine : DEFAULT_ENGINE,
           zooms: stored.zooms && typeof stored.zooms === 'object' ? stored.zooms : {},
+          pageSize: toStep(PAGE_SIZES, stored.pageSize),
           tabBar: stored.tabBar === 'compact' ? 'compact' : 'separate',
           pageColour: stored.pageColour !== false,
           nextId,
@@ -240,6 +250,10 @@ export function setTabBar(tabBar: TabBarLayout): void {
   useSafari.setState({ tabBar })
 }
 
+export function setPageSize(pageSize: number): void {
+  useSafari.setState({ pageSize: toStep(PAGE_SIZES, pageSize) })
+}
+
 export function setPageColour(pageColour: boolean): void {
   useSafari.setState({ pageColour })
 }
@@ -333,10 +347,10 @@ export function historyMatches(history: readonly Visit[], typed: string, most: n
 
 /** A page visited (its address loaded, not failed): into History, or the visit there updated with its title. */
 export function visited(history: readonly Visit[], url: string, title: string, at: number): Visit[] {
-  if (!/^https?:/i.test(url)) return [...history]
+  if (!/^https?:/i.test(url)) return history as Visit[]
   const last = history.at(-1)
   if (last && last.url === url) {
-    return last.title === title || !title ? [...history] : [...history.slice(0, -1), { ...last, title }]
+    return last.title === title || !title ? (history as Visit[]) : [...history.slice(0, -1), { ...last, title }]
   }
   return [...history, { url, title, at }].slice(-HISTORY_MOST)
 }
@@ -351,11 +365,19 @@ export function receiveTab(id: number, page: SafariTabState): void {
     send({ action: 'close', tab: id })
     return
   }
-  const tabs = state.tabs.map((tab) =>
-    tab.id === id && page.url && page.url !== 'about:blank'
-      ? { ...tab, url: page.url, title: page.title, ...(page.favicon ? { favicon: page.favicon } : {}) }
-      : tab,
-  )
+  const kept = state.tabs.find((tab) => tab.id === id)!
+  // The same list while its page says nothing new (it tells of itself many times as it loads): nothing to write then.
+  const changed =
+    page.url &&
+    page.url !== 'about:blank' &&
+    (kept.url !== page.url || kept.title !== page.title || (!!page.favicon && kept.favicon !== page.favicon))
+  const tabs = changed
+    ? state.tabs.map((tab) =>
+        tab.id === id
+          ? { ...tab, url: page.url, title: page.title, ...(page.favicon ? { favicon: page.favicon } : {}) }
+          : tab,
+      )
+    : state.tabs
   const before = state.pages[id]
   const history =
     !page.loading &&

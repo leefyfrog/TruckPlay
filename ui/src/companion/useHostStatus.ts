@@ -1,16 +1,19 @@
 import { call, on } from './bridge'
-import type { GameKind } from './setup'
+import type { WebAppId } from '../cabin/apps/webApps/webApps'
+import type { GameGraphics, GameKind } from './setup'
 import { useEffect, useState } from 'react'
 import { followRound } from './mapRound'
 
-/** Emitted by the Tauri backend about once per second (mirrors `westplay_host::Status`). */
+/** Emitted by the Tauri backend about once per second (mirrors `truckplay_host::Status`). */
 export interface HostStatus {
   webviewVersion: string
   adapter: string | null
-  /** The graphics card WestPlay's screen is drawn on, and the game's (`null` until the game runs). */
+  /** The graphics card TruckPlay's screen is drawn on, and the game's (`null` until the game runs). */
   cabAdapter: string | null
+  /** Its id among `adapters` (two the same have one name). */
+  cabAdapterId?: string | null
   gameAdapter: string | null
-  /** The PC's graphics cards, the high-performance ones first (mirrors `westplay_host::graphics::Adapter`). */
+  /** The PC's graphics cards, the high-performance ones first (mirrors `truckplay_host::graphics::Adapter`). */
   adapters: Adapter[]
   framesPerSecond: number
   droppedTotal: number
@@ -18,16 +21,22 @@ export interface HostStatus {
   /** Which game is connected (`null`: none). */
   game: GameKind | null
   screenDrawing: boolean
-  /** Whether the truck the player is in is one WestPlay shows in, as the plugin last saw (`null`: not known yet). */
+  /** TruckPlay's instrument cluster is being drawn in the truck. */
+  clusterDrawing: boolean
+  /** The game's own frames a second while driving, at each level of its graphics driven at (a minute or more). */
+  gameFps?: { level: GameGraphics; fps: number }[]
+  /** Whether the truck the player is in is one TruckPlay shows in, as the plugin last saw (`null`: not known yet). */
   truckSupported: boolean | null
   /** The coach the player drives: how many speakers its passengers' set plays through (`null`: a truck, no game,
    * or the coach's parts not read yet). */
   coachSpeakers: number | null
-  /** Whether the game runs as administrator: WestPlay can't read its route, guidance or weather then. */
+  /** Whether the game runs as administrator: TruckPlay can't read its route, guidance or weather then. */
   gameElevated: boolean
-  /** Whether WestPlay is open on the truck's screen (otherwise the truck's original screen shows), as the
+  /** The game draws with OpenGL or DirectX 12, not the DirectX 11 its screen needs. */
+  wrongRenderer?: boolean
+  /** Whether TruckPlay is open on the truck's screen (otherwise the truck's original screen shows), as the
    * cabin page last said; `null` until it has. */
-  westplayOpen: boolean | null
+  truckplayOpen: boolean | null
   /** Whether YouTube is signed in (`null`: not known yet: YouTube hasn't run), and whether Google's sign-in
    * window is open. Nothing else of the account. */
   youtubeSignedIn: boolean | null
@@ -38,13 +47,16 @@ export interface HostStatus {
   /** The same of Apple Music: signed in or not (`null`: not known yet), and Apple's sign-in window open. */
   appleMusicSignedIn: boolean | null
   appleMusicSigningIn: boolean
-  /** The map of the profile played (mirrors `westplay_host::maps::MapStatus`). */
+  /** The web apps' (Twitch, Kick, Vimeo, Instagram, Facebook): which are signed in, as far as known, and which one's
+   * sign-in is open. */
+  webApps?: { signedIn: Partial<Record<WebAppId, boolean>>; signingIn: WebAppId | null }
+  /** The map of the profile played (mirrors `truckplay_host::maps::MapStatus`). */
   map: MapStatus
-  /** The map the cab shows: its folder in WestPlay's maps, and when it was built (seconds since 1970;
+  /** The map the cab shows: its folder in TruckPlay's maps, and when it was built (seconds since 1970;
    * `null`: none yet). */
   mapFolder: string | null
   mapBuilt: number | null
-  /** Every profile's map (mirrors `westplay_host::maps::ProfileMap`): WestPlay makes one for each, one by
+  /** Every profile's map (mirrors `truckplay_host::maps::ProfileMap`): TruckPlay makes one for each, one by
    * one, the profile played first. */
   profileMaps: ProfileMap[]
   error: string | null
@@ -79,12 +91,12 @@ export interface ProfileMap {
   promods?: boolean
 }
 
-/** What a map being built is doing (mirrors `westplay_host::maps::MapStage`). */
+/** What a map being built is doing (mirrors `truckplay_host::maps::MapStage`). */
 export type MapStage = 'reading' | 'drawing' | 'tiles' | 'saving'
 
 export type MapStatus =
   | { state: 'unknown' }
-  /** WestPlay isn't set up in a game yet. */
+  /** TruckPlay isn't set up in a game yet. */
   | { state: 'noGame' }
   | { state: 'ready' }
   /** How far, 0 to 1. */
@@ -152,22 +164,37 @@ export function appleMusicSignOut(): Promise<void> {
   return call('apple_music_sign_out')
 }
 
+/** Opens a web app's sign-in in a window on the desktop. */
+export function webAppSignIn(app: WebAppId): Promise<void> {
+  return call('web_app_sign_in', { app })
+}
+
+/** Signs a web app out. */
+export function webAppSignOut(app: WebAppId): Promise<void> {
+  return call('web_app_sign_out', { app })
+}
+
 /** Opens the support page (Kreosus) in the player's browser. */
 export function openSupportPage(): Promise<void> {
   return call('open_support_page')
 }
 
-/** WestPlay's pages elsewhere, at the foot of the list. */
-export type Social = 'youtube' | 'discord' | 'patreon'
+/** TruckPlay's pages elsewhere, at the foot of the list. */
+export type Social = 'patreon'
 
-/** Opens one of WestPlay's pages elsewhere in the player's browser (the app holds their addresses). */
+/** Opens one of TruckPlay's pages elsewhere in the player's browser (the app holds their addresses). */
 export function openSocial(site: Social): Promise<void> {
   return call('open_social', { site })
 }
 
-/** Where this run's app.log is: Documents\WestPlay\logs, or WestPlay's own folder where Documents refused it. */
+/** Where this run's app.log is: Documents\TruckPlay\logs, or TruckPlay's own folder where Documents refused it. */
 export function appLogPlace(): Promise<string | null> {
   return call('app_log_place')
+}
+
+/** Saves `about` and both logs as one file on the desktop, and shows it there. */
+export function saveReport(about: string): Promise<string> {
+  return call('save_report', { about })
 }
 
 /** Runs Apple Music's web player (hidden), so the status says whether it's signed in. */
@@ -175,7 +202,7 @@ export function appleMusicCheck(): Promise<void> {
   return call('apple_music_check')
 }
 
-/** Opens or closes WestPlay on the truck's screen (the status then reports it, once the cabin has). */
-export function setWestplayOpen(open: boolean): Promise<void> {
-  return call('set_westplay_open', { open })
+/** Opens or closes TruckPlay on the truck's screen (the status then reports it, once the cabin has). */
+export function setTruckplayOpen(open: boolean): Promise<void> {
+  return call('set_truckplay_open', { open })
 }

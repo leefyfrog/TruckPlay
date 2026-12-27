@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { LEAST_PACE, displayClock, displayFrameMs, framesApart, mapFrameDue } from './frameCap'
+import { LEAST_PACE, LIGHT_PACE, displayClock, displayFrameMs, framesApart, mapFrameDue } from './frameCap'
 
 /** The display's frames over `seconds` at `hz` (each a little early or late by `waver` of a frame, in turn): those
  * the map is drawn on, as liveMap.ts asks. */
@@ -89,5 +89,21 @@ describe('the map drawn evenly, never fewer than 70 a second', () => {
 
   it('draws at once after a pause', () => {
     expect(mapFrameDue(5000, 100, 1000 / 144)).toBe(true)
+  })
+})
+
+describe('the map in light mode', () => {
+  it('is drawn about 30 times a second on any display, evenly', () => {
+    const apartAt = (hz: number) => framesApart(1000 / hz, LIGHT_PACE)
+    expect([60, 75, 120, 144, 240].map(apartAt)).toEqual([2, 2, 4, 4, 8])
+  })
+})
+
+describe('while the graphics card is behind', () => {
+  it('leaves every other late frame out in light mode, not without it, nor on a slow display', () => {
+    expect(framesApart(1000 / 60, LIGHT_PACE)).toBe(2)
+    expect(framesApart(25, LIGHT_PACE)).toBe(2)
+    expect(framesApart(25)).toBe(1)
+    expect(framesApart(1000 / 30, LIGHT_PACE)).toBe(1)
   })
 })

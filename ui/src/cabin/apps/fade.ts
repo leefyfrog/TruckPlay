@@ -18,6 +18,23 @@ const levels = new Map<string, number>()
 /** Each player's fade in waiting for it to play again (`playAndFadeIn`), to call off as anything else comes. */
 const waiting = new Map<string, () => void>()
 
+/** When each player's last fade ended or was stopped (`performance.now()`). */
+const ended = new Map<string, number>()
+
+/** How long after a fade its player may still be saying the volumes it went through, ms. */
+const ECHO_MS = 1500
+
+/**
+ * Whether the volume `key`'s player says it plays at may be a fade's step, not the volume the player chose: while a
+ * fade runs or waits, and a moment after. Taken as the chosen one, the next fade came back up only to it: the music a
+ * little quieter each time the game's menu was opened and closed quickly.
+ */
+export function fading(key: string): boolean {
+  if (running.has(key) || waiting.has(key) || levels.has(key)) return true
+  const at = ended.get(key)
+  return at !== undefined && performance.now() - at < ECHO_MS
+}
+
 /** The level `key`'s player was last faded to, if a fade left it somewhere (one stopped half way). */
 export function levelOf(key: string): number | undefined {
   return levels.get(key)
@@ -53,6 +70,7 @@ export function fade(
   const timer = setInterval(step, STEP_MS)
   const stop = () => {
     clearInterval(timer)
+    ended.set(key, performance.now())
     if (running.get(key) === stop) running.delete(key)
   }
   running.set(key, stop)

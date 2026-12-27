@@ -1,3 +1,4 @@
+import { useCalendarDay } from '../../state/calendarIcon'
 import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { SafariList, SafariTabState } from '../../../shared/host'
 import { TextField } from '../../keyboard/TextField'
@@ -21,10 +22,10 @@ import {
   TabsGlyph,
   WarningGlyph,
 } from './glyphs'
+import { type PagesState, usePageEngine } from './engine'
 import { useCover } from './hole'
 import {
   activeTab,
-  answer,
   back,
   CLEAR_TIMEFRAMES,
   type ClearTimeframe,
@@ -128,7 +129,7 @@ function PagePicture({ tab }: { tab: number }) {
 // ---------- The toolbar ----------
 
 /** A round glass button of the toolbar's, alone or in a capsule with others. */
-function BarButton({
+export function BarButton({
   label,
   onClick,
   disabled = false,
@@ -548,7 +549,8 @@ function ErrorPage({ tab, reason }: { tab: Tab; reason: string }) {
 
 /** The field pressed in the page, typed into by the cab's keyboard (and the player's own): what it types is told
  * the host as keys, against what the field held as it was pressed (a password's as dots). */
-function WebField({ tab, page }: { tab: number; page: SafariTabState | undefined }) {
+export function WebField({ tab, page }: { tab: number; page: SafariTabState | undefined }) {
+  const { send } = usePageEngine()
   const language = keyboardLanguage(useLanguage())
   const field = page?.field
   // A field pressed anew (`n`) is typed into anew, from its text as the page said it then.
@@ -579,7 +581,7 @@ function WebField({ tab, page }: { tab: number; page: SafariTabState | undefined
  * there's no room under), the one picked ticked, its groups' names over theirs; one pressed is picked and the menu
  * goes. Pressed anywhere else, it goes (the page says so for a press on it: safari.js). The browser's own would be
  * a window on the PC's screen, not on the page. */
-function PageList({ tab, list }: { tab: number; list: SafariList | undefined }) {
+export function PageList({ tab, list }: { tab: number; list: SafariList | undefined }) {
   const presence = usePresence(!!list, MENU_LEAVE_MS)
   const shown = useLast(list)
   if (!presence || !shown) return null
@@ -590,6 +592,7 @@ function PageList({ tab, list }: { tab: number; list: SafariList | undefined }) 
 const LIST_GAP = 8
 
 function ListMenu({ tab, list, presence }: { tab: number; list: SafariList; presence: 'in' | 'out' }) {
+  const { send } = usePageEngine()
   const panel = useRef<HTMLDivElement>(null)
   const chosen = useRef<HTMLButtonElement>(null)
   useCover(panel, true)
@@ -669,8 +672,8 @@ function ListMenu({ tab, list, presence }: { tab: number; list: SafariList; pres
 }
 
 /** A page's dialog, as Safari shows it: the site, the message, and its buttons (a prompt's text field). */
-function PageDialog() {
-  const asked = useSafari((state) => state.dialog)
+export function PageDialog() {
+  const asked = usePageEngine().use((state) => state.dialog)
   const presence = usePresence(asked !== null, MENU_LEAVE_MS)
   const dialog = useLast(asked)
   if (!presence || !dialog) return null
@@ -681,15 +684,15 @@ function DialogCard({
   dialog,
   presence,
 }: {
-  dialog: NonNullable<ReturnType<typeof useSafari.getState>['dialog']>
+  dialog: NonNullable<PagesState['dialog']>
   presence: 'in' | 'out'
 }) {
   const text = useText()
-  const tabs = useSafari((state) => state.tabs)
+  const { answer, useSite } = usePageEngine()
   const [typed, setTyped] = useState(() => dialog?.dialog.text ?? '')
   const panel = useRef<HTMLDivElement>(null)
   useCover(panel, true)
-  const site = siteOf(tabs.find((tab) => tab.id === dialog.tab)?.url ?? '')
+  const site = useSite(dialog.tab)
   return (
     <div className="sf-dialog-back">
       <div ref={panel} className={`sf-dialog ${presence}`} role="alertdialog">
@@ -826,7 +829,8 @@ function HistoryView({ presence }: { presence: 'in' | 'out' }) {
     () => byDay(search ? historyMatches(history, search, 200) : [...history].reverse()),
     [history, search],
   )
-  const [startOfToday] = useState(() => new Date().setHours(0, 0, 0, 0))
+  // Today's, past midnight too.
+  const startOfToday = new Date(useCalendarDay().date).setHours(0, 0, 0, 0)
   const dayName = (day: number) =>
     day === startOfToday
       ? text.safari.today

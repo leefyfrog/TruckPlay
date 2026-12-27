@@ -1,7 +1,7 @@
-//! Signing in to YouTube, Spotify or Apple Music: the service's own sign-in page, in a window of WestPlay's on
-//! the PC's desktop (a real keyboard, out of the game), on the WebView2 profile the service's page in WestPlay
-//! uses, so the sign-in is its too. Nothing of the account passes through WestPlay: the page is the service's,
-//! and what it keeps (its cookies) is WebView2's, as a browser's would be. WestPlay only sees where the window
+//! Signing in to YouTube, Spotify or Apple Music: the service's own sign-in page, in a window of TruckPlay's on
+//! the PC's desktop (a real keyboard, out of the game), on the WebView2 profile the service's page in TruckPlay
+//! uses, so the sign-in is its too. Nothing of the account passes through TruckPlay: the page is the service's,
+//! and what it keeps (its cookies) is WebView2's, as a browser's would be. TruckPlay only sees where the window
 //! is: still signing in, back on the service (signed in), or closed.
 //!
 //! Apple Music's sign-in is a dialog in its own web player (music.apple.com), whose address doesn't change as
@@ -19,13 +19,14 @@ use std::time::{Duration, Instant};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_MOUSE_EVENT_KIND, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
-    ICoreWebView2, ICoreWebView2CompositionController, ICoreWebView2Controller, ICoreWebView2Environment,
-    ICoreWebView2Environment3,
+    ICoreWebView2, ICoreWebView2CompositionController, ICoreWebView2Controller, ICoreWebView2Deferral,
+    ICoreWebView2Environment, ICoreWebView2Environment3, ICoreWebView2NewWindowRequestedEventArgs,
 };
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, CoTaskMemPWSTR,
     CreateCoreWebView2CompositionControllerCompletedHandler, CursorChangedEventHandler,
-    NavigationCompletedEventHandler, WebMessageReceivedEventHandler, WindowCloseRequestedEventHandler,
+    NavigationCompletedEventHandler, NewWindowRequestedEventHandler, WebMessageReceivedEventHandler,
+    WindowCloseRequestedEventHandler,
 };
 use windows::UI::Composition::{Compositor, ContainerVisual, Desktop::DesktopWindowTarget};
 use windows::Win32::Foundation::{E_POINTER, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -56,49 +57,56 @@ pub struct Site {
     pub home: &'static str,
     pub not_yet: Option<&'static str>,
     pub page_says: Option<&'static str>,
+    /// The cookies a sign-in leaves, any of them (their names alone are looked for): signed in once one's there. Its
+    /// pages may open windows of their own (signing in with another account of the player's).
+    pub cookies: &'static [&'static str],
 }
 
 /// Google's sign-in for YouTube, coming back to YouTube once signed in (through YouTube's own `/signin`, which
 /// sets its cookies on the way).
 pub const YOUTUBE: Site = Site {
     sign_in: "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F",
-    title: "Sign in to YouTube - WestPlay",
+    title: "Sign in to YouTube - TruckPlay",
     home: "https://www.youtube.com/",
     not_yet: Some("signin"),
     page_says: None,
+    cookies: &[],
 };
 
 /// Google's sign-in for YouTube Music: YouTube's own (YouTube Music shares YouTube's sign-in: its cookies are
 /// YouTube's), coming back to YouTube, which sets them.
-pub const YOUTUBE_MUSIC: Site = Site { title: "Sign in to YouTube Music - WestPlay", ..YOUTUBE };
+pub const YOUTUBE_MUSIC: Site = Site { title: "Sign in to YouTube Music - TruckPlay", ..YOUTUBE };
 
 /// Spotify's sign-in, coming back to its web player.
 pub const SPOTIFY: Site = Site {
     sign_in: "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F",
-    title: "Sign in to Spotify - WestPlay",
+    title: "Sign in to Spotify - TruckPlay",
     home: "https://open.spotify.com/",
     not_yet: None,
     page_says: None,
+    cookies: &[],
 };
 
 /// Spotify's sign-up, coming back to its web player signed in to the new account.
 pub const SPOTIFY_SIGN_UP: Site = Site {
     sign_in: "https://www.spotify.com/signup?forward_url=https%3A%2F%2Fopen.spotify.com%2F",
-    title: "Sign up for Spotify - WestPlay",
+    title: "Sign up for Spotify - TruckPlay",
     home: "https://open.spotify.com/",
     not_yet: None,
     page_says: None,
+    cookies: &[],
 };
 
 /// Apple Music's sign-in: the dialog of its own web player, opened at once (`apple_music_sign_in.js`).
 pub const APPLE_MUSIC: Site = Site {
     sign_in: "https://music.apple.com/",
-    title: "Sign in to Apple Music - WestPlay",
+    title: "Sign in to Apple Music - TruckPlay",
     home: "https://music.apple.com/",
     not_yet: None,
     page_says: Some(include_str!("apple_music_sign_in.js")),
+    cookies: &[],
 };
-const CLASS: windows::core::PCWSTR = w!("WestPlaySignIn");
+const CLASS: windows::core::PCWSTR = w!("TruckPlaySignIn");
 const SIZE: (i32, i32) = (520, 760);
 /// Windows' message for the mouse leaving a window that asked to be told (its value, from WinUser.h).
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -146,12 +154,31 @@ pub struct SignInWindow {
     closed: Rc<Cell<bool>>,
     /// Its page said it's signed in (a site that says so: `page_says`).
     said: Rc<Cell<bool>>,
+    environment: ICoreWebView2Environment,
+    /// When its cookies were last looked at, and since when one of them has been there ([`Site::cookies`]).
+    looked: Cell<Option<Instant>>,
+    kept: Rc<Cell<Option<Instant>>>,
+    /// The windows its page asked for, waiting to be made, and those made.
+    asked: Asked,
+    others: RefCell<Vec<SignInWindow>>,
 }
+
+type Asked = Rc<RefCell<Vec<(ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2Deferral)>>>;
+
+/// How often a site's cookies are looked at, and how long one has been there before the window closes: the site's page
+/// is finishing meanwhile.
+const LOOK_EVERY: Duration = Duration::from_millis(700);
+const SETTLE: Duration = Duration::from_millis(1800);
 
 impl SignInWindow {
     /// Opens `site`'s sign-in in a window on the desktop, in front, in `environment` (that of the service's page
-    /// in WestPlay: its profile, so the sign-in is its).
+    /// in TruckPlay: its profile, so the sign-in is its).
     pub fn open(environment: &ICoreWebView2Environment, site: &'static Site) -> Result<Self, webview::Error> {
+        Self::make(environment, site, true)
+    }
+
+    /// `goes`: to the site's sign-in; otherwise to wherever the page that asked for the window sends it.
+    fn make(environment: &ICoreWebView2Environment, site: &'static Site, goes: bool) -> Result<Self, webview::Error> {
         // SAFETY: no name: this process's own module, loaded as long as it runs.
         let instance = unsafe { GetModuleHandleW(None)? };
         let class = WNDCLASSW {
@@ -190,7 +217,7 @@ impl SignInWindow {
                 None,
             )?
         };
-        match Self::host(environment, window, site) {
+        match Self::host(environment, window, site, goes) {
             Ok(this) => Ok(this),
             Err(e) => {
                 // SAFETY: `window` was created above, on this thread, and nothing else holds it.
@@ -203,7 +230,13 @@ impl SignInWindow {
     }
 
     /// The WebView in `window`: drawn into its visual tree, on the service's sign-in.
-    fn host(environment: &ICoreWebView2Environment, window: HWND, site: &'static Site) -> Result<Self, webview::Error> {
+    fn host(
+        environment: &ICoreWebView2Environment,
+        window: HWND,
+        site: &'static Site,
+        goes: bool,
+    ) -> Result<Self, webview::Error> {
+        let own = environment.clone();
         // The window's own visual tree (the thread has the DispatcherQueue composition needs: the Stage's).
         let compositor = Compositor::new()?;
         let target =
@@ -326,13 +359,48 @@ impl SignInWindow {
         // SAFETY: the handler and the token are locals for the call; WebView2 keeps its own reference to the handler.
         unsafe { webview.add_WindowCloseRequested(&handler, &mut token)? };
 
-        let this = Self { window, hosted, webview, _target: target, loaded, site, closed, said };
+        // A site whose sign-in may go through a window of another's (Google's, Facebook's): made after this, as the
+        // player's own window is looked at (`progress`), WebView2 waiting for it.
+        let asked: Asked = Rc::default();
+        if !site.cookies.is_empty() {
+            let wanted = asked.clone();
+            let handler = NewWindowRequestedEventHandler::create(Box::new(move |_webview, args| {
+                if let Some(args) = args {
+                    // SAFETY: the event's own arguments, alive through this; the deferral keeps them for later.
+                    let deferral = unsafe { args.GetDeferral()? };
+                    wanted.borrow_mut().push((args, deferral));
+                }
+                Ok(())
+            }));
+            let mut token = 0;
+            // SAFETY: the handler and the token are locals for the call; WebView2 keeps its own reference to the
+            // handler.
+            unsafe { webview.add_NewWindowRequested(&handler, &mut token)? };
+        }
+
+        let this = Self {
+            window,
+            hosted,
+            webview,
+            _target: target,
+            loaded,
+            site,
+            closed,
+            said,
+            environment: own,
+            looked: Cell::new(None),
+            kept: Rc::default(),
+            asked,
+            others: RefCell::default(),
+        };
         // SAFETY: the window and its WebView were made above, on this thread, and are alive; the address lives through
         // the call.
         unsafe {
             fit(window, &this.hosted);
             this.hosted.controller.SetIsVisible(true)?;
-            this.webview.Navigate(&HSTRING::from(site.sign_in))?;
+            if goes {
+                this.webview.Navigate(&HSTRING::from(site.sign_in))?;
+            }
             let _ = ShowWindow(window, SW_SHOW);
         }
         this.bring_forward();
@@ -360,7 +428,60 @@ impl SignInWindow {
         if self.site.page_says.is_some() {
             return Progress::Signing;
         }
+        if !self.site.cookies.is_empty() {
+            self.make_others();
+            self.look();
+            let done = self.kept.get().is_some_and(|since| since.elapsed() >= SETTLE);
+            return if done { Progress::SignedIn } else { Progress::Signing };
+        }
         progress_at(self.site, &self.loaded.borrow())
+    }
+}
+
+impl SignInWindow {
+    /// The windows its page asked for, each one of its own beside it; those closed let go.
+    fn make_others(&self) {
+        let asked = std::mem::take(&mut *self.asked.borrow_mut());
+        for (args, deferral) in asked {
+            let made = Self::make(&self.environment, self.site, false);
+            // SAFETY: the request's own arguments and deferral, kept for this; the new WebView not navigated yet, as
+            // WebView2 wants it.
+            unsafe {
+                if let Ok(other) = &made {
+                    let _ = args.SetNewWindow(&other.webview);
+                }
+                let _ = args.SetHandled(true);
+                let _ = deferral.Complete();
+            }
+            match made {
+                Ok(other) => self.others.borrow_mut().push(other),
+                Err(e) => log!("sign-in: its page's own window couldn't open: {e}"),
+            }
+        }
+        // A window of theirs may ask for another; closed by its page or the player, it goes.
+        let mut others = std::mem::take(&mut *self.others.borrow_mut());
+        others.retain(|other| {
+            other.make_others();
+            // SAFETY: `IsWindow` takes any handle, a destroyed one included.
+            !other.closed.get() && unsafe { IsWindow(Some(other.window)) }.as_bool()
+        });
+        self.others.borrow_mut().extend(others);
+    }
+
+    /// Looks, now and then, whether the site's sign-in has left its cookie. Only its name is read.
+    fn look(&self) {
+        if self.looked.get().is_some_and(|last| last.elapsed() < LOOK_EVERY) {
+            return;
+        }
+        self.looked.set(Some(Instant::now()));
+        let kept = self.kept.clone();
+        let _ = webview::has_cookie(&self.webview, self.site.home, self.site.cookies, move |there| {
+            if !there {
+                kept.set(None);
+            } else if kept.get().is_none() {
+                kept.set(Some(Instant::now()));
+            }
+        });
     }
 }
 

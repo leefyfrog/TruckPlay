@@ -39,12 +39,22 @@ const ICON_FILES: [AppIconRole, string][] = [
   ['youtube', 'youtube'],
   ['youtubeMusic', 'youtube-music'],
   ['player', 'player'],
+  ['radio', 'radio'],
+  ['truck', 'truck'],
+  ['clock', 'clock'],
+  ['games', 'games'],
+  ['tools', 'tools'],
+  ['twitch', 'twitch'],
+  ['kick', 'kick'],
+  ['vimeo', 'vimeo'],
+  ['instagram', 'instagram'],
+  ['facebook', 'facebook'],
   ['safari', 'safari'],
 ]
 
 /**
- * Customize: the player's own wallpapers and app icons. Wallpapers in a grid (WestPlay's, then theirs, and
- * one to add more), app icons as sets (WestPlay's own, then theirs, each showing its icons, and two ways to
+ * Customize: the player's own wallpapers and app icons. Wallpapers in a grid (TruckPlay's, then theirs, and
+ * one to add more), app icons as sets (TruckPlay's own, then theirs, each showing its icons, and two ways to
  * add one). Choosing one shows it on the room's screen as on the truck's: the companion tells its screen
  * (Companion.tsx), the app tells the truck's (`look` settings). On the room's screen, Home.
  */
@@ -138,7 +148,7 @@ export function Customize({ cw, settings, custom, refreshCustom }: PageProps) {
       <p className="cz-note ob-in">{w.wallpapersNote}</p>
       <Group title={w.icons} place={5}>
         <IconSetRow
-          name={w.westplay}
+          name={w.truckplay}
           icons={null}
           chosen={!look?.iconSet}
           shown={shown}
@@ -213,7 +223,7 @@ function WallpaperTile({
   return (
     <div className="cz-wallpaper" data-chosen={chosen || undefined}>
       <button type="button" className="cz-wallpaper-choose" aria-pressed={chosen} onClick={choose}>
-        <img src={src} alt="" loading="lazy" />
+        <img src={src} alt="" loading="lazy" decoding="async" />
         <span className="cz-wallpaper-name">{wallpaper.name}</span>
         {pair && <span className="cz-wallpaper-pair">{cw.customize.pair}</span>}
       </button>
@@ -231,7 +241,7 @@ function WallpaperTile({
   )
 }
 
-/** An icon set: its name, how many apps it has icons for, its icons in the look shown (WestPlay's where it
+/** An icon set: its name, how many apps it has icons for, its icons in the look shown (TruckPlay's where it
  * has none), and a tick when it's the one shown. */
 function IconSetRow({
   name,
@@ -243,7 +253,7 @@ function IconSetRow({
   remove,
 }: {
   name: string
-  /** `null`: WestPlay's own. */
+  /** `null`: TruckPlay's own. */
   icons: IconSet | null
   chosen: boolean
   shown: 'light' | 'dark'
@@ -258,7 +268,11 @@ function IconSetRow({
         <span className="cz-set-text">
           <span className="cz-set-head">
             <b title={name}>{name}</b>
-            {icons && <span>{cw.customize.iconCount.replace('{n}', String(own))}</span>}
+            {icons && (
+              <span>
+                {cw.customize.iconCount.replace('{n}', String(own)).replace('{all}', String(ICON_FILES.length))}
+              </span>
+            )}
           </span>
           <span className="cz-strip" aria-hidden>
             {ICON_FILES.map(([role]) => {
@@ -266,7 +280,7 @@ function IconSetRow({
               return (
                 <img
                   key={role}
-                  src={path ? customFile(path) : appIcon(role, shown)}
+                  src={path ? `${customFile(path)}?v=${icons?.written ?? 0}` : appIcon(role, shown)}
                   alt=""
                   data-own={!path || undefined}
                 />

@@ -2,7 +2,7 @@
 //! game hides that count: a junction on its map is a junction, whatever its arms lead to. Hidden roads joined to each other
 //! are one stretch, and a stretch with a place on it is how the place is reached: no sign on that.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 
 use crate::geometry::{self, Point};
 use crate::sector::ItemData;
@@ -22,8 +22,8 @@ struct Piece {
 /// The nodes where a hidden stretch with no place on it joins the game's map. `places`: the nodes the map's places are
 /// reached at.
 fn entrances(pieces: &[Piece], places: &HashSet<u64>) -> HashSet<u64> {
-    let mut joined: HashMap<u64, u64> = HashMap::new();
-    let mut on_map: HashSet<u64> = HashSet::new();
+    let mut joined: HashMap<u64, u64> = HashMap::default();
+    let mut on_map: HashSet<u64> = HashSet::default();
     let mut at_place: HashSet<u64> = places.clone();
     for piece in pieces {
         if piece.hidden {
@@ -39,13 +39,13 @@ fn entrances(pieces: &[Piece], places: &HashSet<u64>) -> HashSet<u64> {
         }
     }
     let hidden = || pieces.iter().filter(|piece| piece.hidden && !piece.nodes.is_empty());
-    let mut with_place: HashSet<u64> = HashSet::new();
+    let mut with_place: HashSet<u64> = HashSet::default();
     for piece in hidden() {
         if piece.nodes.iter().any(|node| at_place.contains(node)) {
             with_place.insert(root(&mut joined, piece.nodes[0]));
         }
     }
-    let mut found = HashSet::new();
+    let mut found = HashSet::default();
     for piece in hidden() {
         if !with_place.contains(&root(&mut joined, piece.nodes[0])) {
             found.extend(piece.nodes.iter().filter(|node| on_map.contains(node)));
@@ -73,7 +73,7 @@ pub fn signs(map: &Map, definitions: &Definitions, prefabs: &mut Prefabs, places
     }
     let entrances = entrances(&pieces, places);
     let mut signs = Vec::new();
-    let mut signed: HashSet<u64> = HashSet::new();
+    let mut signed: HashSet<u64> = HashSet::default();
     for item in &map.items {
         let ItemData::Road { flags, look, start_node, end_node, .. } = &item.data else { continue };
         if !flags.hidden || flags.secret || track(look) {
@@ -134,23 +134,23 @@ mod tests {
     fn a_hidden_street_has_its_entrance_where_it_joins_the_map() {
         // 1 — 2 — 3 on the map; 2 — 4 — 5 hidden.
         let pieces = [road(&[1, 2]), road(&[2, 3]), hidden(&[2, 4]), hidden(&[4, 5])];
-        assert_eq!(entrances(&pieces, &HashSet::new()), HashSet::from([2]));
+        assert_eq!(entrances(&pieces, &HashSet::default()), HashSet::from_iter([2]));
     }
 
     #[test]
     fn a_junction_on_the_map_with_no_hidden_road_has_no_entrance() {
         let pieces = [road(&[1, 2]), road(&[2, 3, 4]), road(&[4, 5])];
-        assert!(entrances(&pieces, &HashSet::new()).is_empty());
+        assert!(entrances(&pieces, &HashSet::default()).is_empty());
     }
 
     #[test]
     fn a_stretch_with_a_place_on_it_or_at_its_end_has_none() {
         // A place reached at node 5.
         let pieces = [road(&[1, 2]), hidden(&[2, 4]), hidden(&[4, 5])];
-        assert!(entrances(&pieces, &HashSet::from([5])).is_empty());
+        assert!(entrances(&pieces, &HashSet::from_iter([5])).is_empty());
         // A depot on the game's map, its back gate on the stretch.
         let depot = Piece { nodes: vec![1, 5], hidden: false, place: true };
-        assert!(entrances(&[depot, hidden(&[5, 6])], &HashSet::new()).is_empty());
+        assert!(entrances(&[depot, hidden(&[5, 6])], &HashSet::default()).is_empty());
     }
 
     #[test]

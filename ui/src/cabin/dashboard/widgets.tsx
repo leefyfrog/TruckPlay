@@ -1,3 +1,4 @@
+import { pressedBack } from '../apps/music/track'
 import { type Backdrop, type Look, useWordsOver, wordsClass } from '../apps/music/contrast'
 import { Crossfade } from '../apps/music/Crossfade'
 import { VideoWidget } from '../apps/youtube/VideoWidget'
@@ -18,6 +19,9 @@ import {
   useYouTubeMusicSource,
 } from '../apps/youtubeMusic/youtubeMusic'
 import { playOrPause as playOrPausePlayer, skip as skipPlayer, usePlayer, usePlayerSource } from '../apps/player/player'
+import { playOrPause as playOrPauseRadio, skip as skipRadio, useRadioSource } from '../apps/radio/radio'
+import { useDrive } from '../apps/truck/drive'
+import { TruckWidget } from '../apps/truck/TruckApp'
 import type { MediaAction, MediaSource } from '../../shared/media'
 import { useLook } from '../state/hooks'
 import { go, useCabin } from '../state/store'
@@ -38,7 +42,7 @@ import { cabClock } from '../../shared/host'
  */
 export function NowPlayingWidget() {
   const shown = useCabin((state) => state.dashboardWidgets.nowPlaying)
-  const { showing, spotify, appleMusic, youtubeMusic, player } = useNowPlaying()
+  const { showing, spotify, appleMusic, youtubeMusic, player, radio } = useNowPlaying()
   return (
     <div className={`widget-slot${shown ? ' open' : ''}`}>
       {shown && showing === 'video' && <VideoWidget />}
@@ -46,6 +50,7 @@ export function NowPlayingWidget() {
       {shown && showing === 'appleMusic' && appleMusic && <AppleMusicWidget appleMusic={appleMusic} />}
       {shown && showing === 'youtubeMusic' && youtubeMusic && <YouTubeMusicWidget youtubeMusic={youtubeMusic} />}
       {shown && showing === 'player' && player && <PlayerWidget player={player} />}
+      {shown && showing === 'radio' && radio && <RadioWidget radio={radio} />}
       {shown && showing === null && <MusicWidget source={null} artwork={null} onControl={() => {}} />}
     </div>
   )
@@ -108,6 +113,22 @@ function PlayerWidget({ player }: { player: NonNullable<ReturnType<typeof usePla
   )
 }
 
+/** The radio: the song or the station, its controls (Next and Back: the stations of its list), opening Radio. */
+function RadioWidget({ radio }: { radio: NonNullable<ReturnType<typeof useRadioSource>> }) {
+  return (
+    <MusicWidget
+      source={radio.source}
+      artwork={radio.artwork}
+      onOpen={() => go({ type: 'openApp', app: 'radio' })}
+      onControl={(action) => {
+        if (action === 'playPause') playOrPauseRadio()
+        else if (action === 'next') skipRadio(1)
+        else if (action === 'previous') skipRadio(-1)
+      }}
+    />
+  )
+}
+
 /** The Spotify app's music: what Spotify plays, its controls, opening the Spotify app on Now Playing. */
 function SpotifyWidget({ spotify }: { spotify: NonNullable<ReturnType<typeof useSpotifySource>> }) {
   return (
@@ -137,7 +158,7 @@ const WIDGET_BACKDROPS: Record<Look, Backdrop> = {
 /**
  * Now Playing's music: a source's track, tinted by its album art (a blurred copy behind the glass). Track
  * changes animate (the new cover waited for, the text sliding, cover and tint crossfading). The track opens
- * its app (if WestPlay has one for it); the controls work in place, on what's playing now. Over a cover the
+ * its app (if TruckPlay has one for it); the controls work in place, on what's playing now. Over a cover the
  * look's words wouldn't read on, the other look's (a light cover: dark words); the glass and tint stay.
  */
 function MusicWidget({
@@ -193,7 +214,10 @@ function MusicWidget({
           type="button"
           aria-label={text.previous}
           disabled={!controls?.previous}
-          onClick={() => onControl('previous')}
+          onClick={() => {
+            pressedBack(true)
+            onControl('previous')
+          }}
         >
           <PreviousGlyph size={34} />
         </button>
@@ -205,7 +229,10 @@ function MusicWidget({
         >
           {playing ? <PauseGlyph size={40} /> : <PlayGlyph size={40} />}
         </button>
-        <button type="button" aria-label={text.next} disabled={!controls?.next} onClick={() => onControl('next')}>
+        <button type="button" aria-label={text.next} disabled={!controls?.next} onClick={() => {
+            pressedBack(false)
+            onControl('next')
+          }}>
           <NextGlyph size={34} />
         </button>
       </div>
@@ -238,6 +265,17 @@ export function DestinationWidget() {
 /** How many widgets the column holds at most: the weather comes in only where there's room. */
 const COLUMN = 3
 
+/** The truck's card (the Truck app's Helpers), where there's room. */
+export function TruckSlot() {
+  const widgets = useCabin((state) => state.dashboardWidgets)
+  const guided = useGuided()
+  const destination = useDestinationView()
+  const on = useDrive((state) => state.helpers.widget && state.vehicle !== null)
+  const others = [guided, widgets.nowPlaying, widgets.destination && destination !== EMPTY].filter(Boolean).length
+  const shown = on && others < COLUMN
+  return <div className={`widget-slot${shown ? ' open' : ''}`}>{shown && <TruckWidget />}</div>
+}
+
 /**
  * The weather where the truck is, as CarPlay's weather widget (weather.ts): the nearest city, the weather
  * and its symbol. The column holds three widgets: it comes in where there's room (turn-by-turn, Now Playing
@@ -250,7 +288,10 @@ export function WeatherWidget() {
   const widgets = useCabin((state) => state.dashboardWidgets)
   const guided = useGuided()
   const destination = useDestinationView()
-  const others = [guided, widgets.nowPlaying, widgets.destination && destination !== EMPTY].filter(Boolean).length
+  const truck = useDrive((state) => state.helpers.widget && state.vehicle !== null)
+  const others = [guided, widgets.nowPlaying, widgets.destination && destination !== EMPTY, truck].filter(
+    Boolean,
+  ).length
   const room = widgets.weather && others < COLUMN
   const weather = useLive((state) => state.weather)
   const gameTime = useLive((state) => (state.telemetry ? cabClock(state.telemetry, state.clockShift) : 0))

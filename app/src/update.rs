@@ -1,12 +1,12 @@
-//! WestPlay's updates, from its releases on GitHub: each release's `latest.json` (the updater's endpoint in
-//! tauri.conf.json) names its installer and the installer's signature, made with WestPlay's private key and
-//! checked here against its public key. An update is looked for a little after WestPlay starts, every few
+//! TruckPlay's updates, from its releases on GitHub: each release's `latest.json` (the updater's endpoint in
+//! tauri.conf.json) names its installer and the installer's signature, made with TruckPlay's private key and
+//! checked here against its public key. An update is looked for a little after TruckPlay starts, every few
 //! hours after, and when the companion asks (its About page). One found is offered in the companion
 //! (`update-found`), with its notes (the changelog's), and installed only when the player says so
 //! ([`install_update`]), with the game closed: downloaded (`update-progress`), checked, and then Windows'
-//! installer runs on its own, without questions, and starts WestPlay again.
+//! installer runs on its own, without questions, and starts TruckPlay again.
 //!
-//! The plugin and the mod in the game are the new WestPlay's once it's started again: the companion puts
+//! The plugin and the mod in the game are the new TruckPlay's once it's started again: the companion puts
 //! them in (setup's `updated`).
 //!
 //! A development build is never updated: it looks for nothing.
@@ -17,9 +17,13 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
-use westplay_host::log;
+use truckplay_host::log;
 
-/// The first look, once WestPlay has started (not to slow its start).
+/// Whether this build looks for updates. Off: this is a private build, and the official releases (closed source
+/// from 3.0.0 on) would replace it.
+const LOOKS: bool = false;
+
+/// The first look, once TruckPlay has started (not to slow its start).
 const FIRST_LOOK: Duration = Duration::from_secs(30);
 /// Then this often.
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
@@ -61,11 +65,11 @@ struct Progress {
 
 /// Looks for updates in the background, from now on: a little after the start, then every few hours.
 pub fn watch(app: &AppHandle) {
-    if cfg!(debug_assertions) {
+    if !LOOKS || cfg!(debug_assertions) {
         return;
     }
     let app = app.clone();
-    let looking = std::thread::Builder::new().name("westplay-updates".into()).spawn(move || {
+    let looking = std::thread::Builder::new().name("truckplay-updates".into()).spawn(move || {
         std::thread::sleep(FIRST_LOOK);
         loop {
             let looked = tauri::async_runtime::block_on(look(&app));
@@ -80,7 +84,7 @@ pub fn watch(app: &AppHandle) {
 /// Looks for an update: one found is kept for [`install_update`] and told to the companion (`update-found`).
 /// `Err` when the look couldn't be made.
 async fn look(app: &AppHandle) -> Result<Option<Offer>, ()> {
-    // The host stopped before the installer runs, as when WestPlay quits: the installer replaces its files.
+    // The host stopped before the installer runs, as when TruckPlay quits: the installer replaces its files.
     let handle = app.clone();
     let updater = match app.updater_builder().on_before_exit(move || crate::stop_host(&handle)).build() {
         Ok(updater) => updater,
@@ -100,7 +104,7 @@ async fn look(app: &AppHandle) -> Result<Option<Offer>, ()> {
     // Kept before the companion's told, so an Update straight away finds it.
     *app.state::<Updates>().0.lock().unwrap_or_else(|e| e.into_inner()) = found;
     if let Some(offer) = &offer {
-        log!("[update] WestPlay {} is available", offer.version);
+        log!("[update] TruckPlay {} is available", offer.version);
         let _ = app.emit("update-found", offer);
     }
     Ok(offer)
@@ -116,23 +120,23 @@ pub fn update_offer(updates: State<Updates>) -> Option<Offer> {
 /// Looks for an update now (the companion, as it opens, and its About page). A development build has none.
 #[tauri::command]
 pub async fn look_for_update(app: AppHandle) -> Option<Offer> {
-    if cfg!(debug_assertions) {
+    if !LOOKS || cfg!(debug_assertions) {
         return None;
     }
     look(&app).await.ok().flatten()
 }
 
-/// Installs the update found: downloaded, its signature checked, then Windows' installer runs, and WestPlay
+/// Installs the update found: downloaded, its signature checked, then Windows' installer runs, and TruckPlay
 /// quits for it (the installer starts it again). Only with the game closed: the plugin the game loaded is
-/// the old WestPlay's. Comes back only if it couldn't be installed.
+/// the old TruckPlay's. Comes back only if it couldn't be installed.
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<(), String> {
-    if westplay_setup::game::running() {
+    if truckplay_setup::game::running() {
         return Err("gameRunning".into());
     }
     let update = app.state::<Updates>().0.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let update = update.ok_or("noUpdate")?;
-    log!("[update] installing WestPlay {}", update.version);
+    log!("[update] installing TruckPlay {}", update.version);
     let mut done = 0u64;
     let mut shown = None;
     let bytes = update

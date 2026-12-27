@@ -653,3 +653,88 @@
   transform: translate(-50%, -50%) scale(1.08);
   transition: transform 150ms var(--motion-ease);
 }
+
+/* A percentage with a button either side (StepRow). */
+.settings-steps {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.shell .settings-step {
+  width: 52px;
+  height: 44px;
+  border: 0;
+  border-radius: 22px;
+  background: var(--apple-fill, rgb(120 120 128 / 0.32));
+  color: var(--apple-label);
+  font-size: 28px;
+  line-height: 1;
+}
+
+.shell .settings-step:disabled {
+  opacity: 0.35;
+}
+
+.shell .settings-step-value {
+  min-width: 84px;
+  height: 44px;
+  border: 0;
+  background: none;
+  color: var(--apple-label-secondary);
+  font-size: calc(20px * var(--text-scale, 1));
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+/* The cluster's themes: the one chosen, playing, and all of them under it. */
+.shell .settings-theme-preview {
+  flex: none;
+  width: 100%;
+  padding: 0;
+  border-radius: 28px;
+  overflow: hidden;
+  background: #000;
+}
+
+.settings-theme-preview img,
+.settings-theme img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.settings-themes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.shell .settings-theme {
+  padding: 0;
+  border-radius: 24px;
+  overflow: hidden;
+  background: var(--apple-card);
+  color: var(--apple-label);
+  font-size: calc(22px * var(--text-scale, 1));
+  text-align: left;
+}
+
+.settings-theme[aria-checked='true'] {
+  box-shadow: 0 0 0 4px var(--apple-blue);
+}
+
+.settings-theme > span {
+  min-height: 56px;
+  padding: 0 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.settings-theme svg {
+  width: 26px;
+  height: 26px;
+  color: var(--apple-blue);
+}

@@ -12,7 +12,7 @@ import type { MediaSource } from '../../../shared/media'
 import { SONGS } from './mock'
 
 /**
- * Player: WestPlay's own player for the game's music folder (`westplay_host::music_folder`). The host lists the
+ * Player: TruckPlay's own player for the game's music folder (`truckplay_host::music_folder`). The host lists the
  * folder's songs (`musicFolder`) and plays them in a player of its own, its sound through the truck's speakers;
  * this follows what it says plays (`playerPlayback`) and asks it to play. In a plain browser (no host), made-up
  * songs stand in for the folder (mock.ts), and nothing plays.
@@ -33,13 +33,35 @@ export interface PlayerState {
 /** In the host (not the cab's preview in a plain browser, nor a test without a page). */
 const IN_HOST = typeof window !== 'undefined' && isInHost()
 
+const VOLUME_KEY = 'truckplay.player.volume'
+
+/** The volume last chosen, full at first. */
+function keptVolume(): number {
+  try {
+    const kept = Number(localStorage.getItem(VOLUME_KEY) ?? 1)
+    return kept >= 0 && kept <= 1 ? kept : 1
+  } catch {
+    return 1
+  }
+}
+
 export const usePlayer = create<PlayerState>(() => ({
   songs: IN_HOST ? null : SONGS,
   folder: IN_HOST ? null : 'Documents\\Euro Truck Simulator 2\\music',
   playback: null,
   nowPlaying: false,
-  volume: 1,
+  volume: keptVolume(),
 }))
+
+// Kept for the next start: it began at full each time.
+usePlayer.subscribe((state, before) => {
+  if (state.volume === before.volume) return
+  try {
+    localStorage.setItem(VOLUME_KEY, String(state.volume))
+  } catch {
+    // Storage full or refused: it just isn't kept.
+  }
+})
 
 /** Where the songs' covers are served (the host's `music_folder::COVERS_HOST`). */
 const COVERS = 'https://westplay.music-covers/'
@@ -185,7 +207,7 @@ export function usePlayerSource(): { source: MediaSource; artwork: string | null
     if (!playback || !song) return null
     return {
       source: {
-        id: 'westplay-player',
+        id: 'truckplay-player',
         service: 'player',
         title: nameOf(song),
         artist: song.artist ?? '',

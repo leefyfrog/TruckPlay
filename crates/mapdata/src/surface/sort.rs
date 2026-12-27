@@ -7,7 +7,7 @@
 //! stands apart from the lanes: a kerb's height above them sidewalk or island, higher a structure, level with them paved.
 //! Physics meshes (`coll*`), fades to the terrain (`tran*`), decals and glass are never surfaces.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 
 use crate::files::GameFiles;
 use crate::prefab::{NavCurve, Prefab};
@@ -96,7 +96,7 @@ impl Levels {
             across.push(([1.0, 0.0], 0.0));
             lane.push((prefab.curves.len() + index) as u32);
         }
-        let mut grid: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+        let mut grid: HashMap<(i32, i32), Vec<u32>> = HashMap::default();
         for (i, p) in points.iter().enumerate() {
             grid.entry(((p[0] / LEVEL_CELL).floor() as i32, (p[2] / LEVEL_CELL).floor() as i32))
                 .or_default()
@@ -110,32 +110,41 @@ impl Levels {
     /// lanes at several heights).
     pub fn raise(&self, x: f32, y: f32, z: f32) -> Option<f32> {
         let (cx, cz) = ((x / LEVEL_CELL).floor() as i32, (z / LEVEL_CELL).floor() as i32);
-        let mut lanes: HashMap<u32, (f32, f32)> = HashMap::new();
+        // Each lane near, its nearest point's distance (squared) and the height above it: few, so a list.
+        let mut lanes: Vec<(u32, f32, f32)> = Vec::new();
         for ix in -2..=2 {
             for iz in -2..=2 {
                 for &i in self.grid.get(&(cx + ix, cz + iz)).map_or(&[][..], Vec::as_slice) {
                     let p = self.points[i as usize];
-                    let d = (p[0] - x).hypot(p[2] - z);
-                    if d < NEAR {
-                        let entry = lanes.entry(self.lane[i as usize]).or_insert((f32::INFINITY, 0.0));
-                        if d < entry.0 {
+                    let d = (p[0] - x) * (p[0] - x) + (p[2] - z) * (p[2] - z);
+                    if d < NEAR * NEAR {
+                        let lane = self.lane[i as usize];
+                        let at = lanes.iter().rposition(|known| known.0 == lane).unwrap_or_else(|| {
+                            lanes.push((lane, f32::INFINITY, 0.0));
+                            lanes.len() - 1
+                        });
+                        if d < lanes[at].1 {
                             let (right, rise) = self.across[i as usize];
                             let lateral = (x - p[0]) * right[0] + (z - p[2]) * right[1];
-                            *entry = (d, y - (p[1] + lateral * rise));
+                            lanes[at] = (lane, d, y - (p[1] + lateral * rise));
                         }
                     }
                 }
             }
         }
-        lanes.values().map(|lane| lane.1).min_by(|a, b| a.abs().total_cmp(&b.abs()))
+        lanes.iter().map(|lane| lane.2).min_by(|a, b| a.abs().total_cmp(&b.abs()))
     }
 
     /// How far `y` stands above the nearest point of all, wherever that is.
     pub fn raise_far(&self, x: f32, y: f32, z: f32) -> Option<f32> {
-        self.points
-            .iter()
-            .min_by(|a, b| (a[0] - x).hypot(a[2] - z).total_cmp(&(b[0] - x).hypot(b[2] - z)))
-            .map(|p| y - p[1])
+        let mut nearest: Option<(f32, f32)> = None;
+        for p in &self.points {
+            let d = (p[0] - x) * (p[0] - x) + (p[2] - z) * (p[2] - z);
+            if nearest.is_none_or(|(least, _)| d < least) {
+                nearest = Some((d, p[1]));
+            }
+        }
+        nearest.map(|(_, height)| y - height)
     }
 }
 
@@ -188,7 +197,7 @@ impl Touching {
     }
 
     fn new<'a>(faces: impl Iterator<Item = (usize, &'a Triangle)>) -> Self {
-        let mut this = Self { corners: HashMap::new(), sides: HashMap::new(), points: HashMap::new() };
+        let mut this = Self { corners: HashMap::default(), sides: HashMap::default(), points: HashMap::default() };
         for (i, t) in faces {
             for k in 0..3 {
                 let v = t[k];
@@ -259,7 +268,7 @@ fn sort_faces(faces: &[Face], level: &Levels) -> Vec<Option<FaceKind>> {
     let mut kinds: Vec<State> = faces.iter().map(|f| f.fixed.map_or(Unsorted, Is)).collect();
     let flat = |f: &Face| f.fixed.is_none() && f.up >= 0.8;
     // Faces lanes run on.
-    let mut cells: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+    let mut cells: HashMap<(i32, i32), Vec<u32>> = HashMap::default();
     for (i, f) in faces.iter().enumerate() {
         if !flat(f) {
             continue;
@@ -445,13 +454,13 @@ pub fn is_paved(substance: &str) -> bool {
 
 impl Rules {
     pub fn load(files: &GameFiles, materials: &Materials) -> Self {
-        let mut sidewalk_textures = HashSet::new();
+        let mut sidewalk_textures = HashSet::default();
         for unit in sii::read_family_or_note(files, "/def/world", "road_sidewalk") {
             if let Some(path) = unit.get("path") {
                 sidewalk_textures.extend(materials.get(files, path.trim_matches('"')).textures.iter().cloned());
             }
         }
-        let mut ground_textures = HashSet::new();
+        let mut ground_textures = HashSet::default();
         for unit in sii::read_family_or_note(files, "/def/world", "terrain_material") {
             let Some(path) = unit.get("path") else { continue };
             let material = materials.get(files, path.trim_matches('"'));
@@ -670,7 +679,7 @@ mod tests {
         // A lane along x, on a strip of road, with a shoulder of another material one side and grass the other, all level.
         let points: Vec<[f32; 3]> = (0..=40).map(|x| [x as f32, 0.0, 0.0]).collect();
         let count = points.len();
-        let mut grid: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+        let mut grid: HashMap<(i32, i32), Vec<u32>> = HashMap::default();
         for (i, p) in points.iter().enumerate() {
             grid.entry(((p[0] / LEVEL_CELL).floor() as i32, (p[2] / LEVEL_CELL).floor() as i32)).or_default().push(i as u32);
         }

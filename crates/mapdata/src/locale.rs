@@ -2,7 +2,7 @@
 //! `locale.scs`, and from DLCs and mods), a `localization_db` unit pairing keys with strings. Definitions
 //! refer to its strings as `@@key@@` (a city's `city_name_localized: "@@varna@@"`).
 
-use std::collections::HashMap;
+use crate::fast::HashMap;
 
 use crate::files::{FileError, GameFiles};
 use crate::sii;
@@ -16,7 +16,7 @@ pub struct Strings {
 impl Strings {
     /// The strings of `language` (`tr_tr`, `en_us`…); none if the game doesn't have it.
     pub fn load(files: &GameFiles, language: &str) -> Result<Self, FileError> {
-        let mut strings = HashMap::new();
+        let mut strings = HashMap::default();
         for unit in sii::read_family(files, &format!("/locale/{language}"), "local")? {
             // Later files (overrides, DLCs, mods) replace earlier strings.
             strings.extend(unit.all("key").zip(unit.all("val")).map(|(key, value)| (key.to_owned(), value.to_owned())));

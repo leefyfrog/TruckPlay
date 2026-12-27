@@ -2,7 +2,8 @@
 //! joined per kind and cut to the tile. Further-out zooms have only what's still shown from there (water in models), each
 //! made from the one before.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use crate::fast::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::area::METRES_PER_DEGREE;
@@ -20,10 +21,11 @@ pub const EXTENT: u32 = 8192;
 const FINE: i32 = 8;
 /// How far shapes reach past a tile's edge, metres at the deepest zoom.
 pub const REACH: f64 = 20.0;
-/// How far an outline may stray when thinned, tile units.
-const THIN: f64 = 0.25;
+/// How far an outline may stray when thinned, tile units: 15 cm, half a pixel at the closest the cab's map comes. Each
+/// corner left out is one less for a weak graphics card to draw, every frame.
+const THIN: f64 = 0.5;
 /// From further out, how far, tile units.
-const THIN_FAR: f64 = 0.5;
+const THIN_FAR: f64 = 0.75;
 /// A rings' smallest area from further out, tile units squared: under this nobody sees it.
 const SMALLEST_FAR: i64 = 4;
 /// Ground this much higher than paving lies over it, m: the game lays lawns 15 cm over the paving it leaves under them.
@@ -141,8 +143,8 @@ impl Block {
             claims: Vec::new(),
             faces: Vec::new(),
             levels: Vec::new(),
-            raised_shapes: HashSet::new(),
-            raised_faces: HashSet::new(),
+            raised_shapes: HashSet::default(),
+            raised_faces: HashSet::default(),
             probes: None,
         }
     }
@@ -224,7 +226,7 @@ impl Block {
         let levels = SURFACE_ZOOM - self.zoom;
         let span = 1u32 << levels;
         let (base_x, base_y) = (self.tile.0 << levels, self.tile.1 << levels);
-        let mut in_tile: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
+        let mut in_tile: HashMap<(u32, u32), Vec<u32>> = HashMap::default();
         let tiles_of = |[x0, z0, x1, z1]: [f64; 4]| {
             let [tx0, ty0] = tile_of(x0 - REACH, z0 - REACH, SURFACE_ZOOM);
             let [tx1, ty1] = tile_of(x1 + REACH, z1 + REACH, SURFACE_ZOOM);
@@ -247,7 +249,7 @@ impl Block {
             }
         }
         // Raised faces and lines, by tile.
-        let mut faces_in: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
+        let mut faces_in: HashMap<(u32, u32), Vec<u32>> = HashMap::default();
         for (index, face) in self.faces.iter().enumerate() {
             if self.levels[index] > 0 {
                 for tile in tiles_of(ring_box(&face.t)) {
@@ -258,7 +260,7 @@ impl Block {
         }
         let face_index = FaceIndex::new(&self.faces);
         let quad_index = QuadIndex::new(&self.quads);
-        let mut probes_in: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
+        let mut probes_in: HashMap<(u32, u32), Vec<u32>> = HashMap::default();
         for (index, (_, at)) in self.probes.iter().flatten().enumerate() {
             let [x, y] = tile_of(at[0], at[1], SURFACE_ZOOM);
             if (base_x..base_x + span).contains(&x) && (base_y..base_y + span).contains(&y) {
@@ -267,7 +269,7 @@ impl Block {
         }
         let mut written = 0;
         let mut bytes = 0u64;
-        let mut level: HashMap<(u32, u32), Layer> = HashMap::new();
+        let mut level: HashMap<(u32, u32), Layer> = HashMap::default();
         for ((x, y), list) in &in_tile {
             let upper = faces_in.get(&(*x, *y)).map_or(&[][..], Vec::as_slice);
             let layer = self.deepest(*x, *y, list, upper, &face_index, &quad_index);
@@ -284,11 +286,11 @@ impl Block {
         }
         // Further out: only what shows from there, each tile from the four inside it.
         for zoom in (SURFACE_FAR_ZOOM..SURFACE_ZOOM).rev() {
-            let mut parents: HashMap<(u32, u32), Vec<Child>> = HashMap::new();
+            let mut parents: HashMap<(u32, u32), Vec<Child>> = HashMap::default();
             for (tile, layer) in level {
                 parents.entry((tile.0 / 2, tile.1 / 2)).or_default().push((tile, layer));
             }
-            level = HashMap::new();
+            level = HashMap::default();
             for (tile, children) in parents {
                 let layer = merged(tile, &children);
                 if layer.is_empty() {
@@ -517,7 +519,7 @@ struct QuadIndex {
 
 impl QuadIndex {
     fn new(quads: &[Quad]) -> Self {
-        let mut index: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+        let mut index: HashMap<(i32, i32), Vec<u32>> = HashMap::default();
         for (at, quad) in quads.iter().enumerate() {
             let [x0, z0, x1, z1] = ring_box(&quad.corners);
             for cell in cells(x0, z0, x1, z1) {

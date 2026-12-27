@@ -16,11 +16,11 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use westplay_mapdata::archive::Archive;
-use westplay_mapdata::buildings::{self, Locator};
-use westplay_mapdata::files::{GameFiles, Mount};
-use westplay_mapdata::sii::{self, Unit};
-use westplay_shared::TruckInfo;
+use truckplay_mapdata::archive::Archive;
+use truckplay_mapdata::buildings::{self, Locator};
+use truckplay_mapdata::files::{GameFiles, Mount};
+use truckplay_mapdata::sii::{self, Unit};
+use truckplay_shared::TruckInfo;
 
 use crate::speakers::{self, Placed, Speaker};
 
@@ -216,7 +216,7 @@ fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 
 #[cfg(test)]
 mod tests {
-    use westplay_shared::FixedStr;
+    use truckplay_shared::FixedStr;
 
     use super::*;
 

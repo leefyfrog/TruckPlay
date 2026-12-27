@@ -9,7 +9,8 @@ import { goesLight, luminance, pictureAt } from '../apps/music/contrast'
 
 /** A colour's luminance, if it's solid enough to be what's seen (more than half opaque). */
 export function solidLuminance(color: string): number | null {
-  const alpha = /^rgba?\([^)]*[,/]\s*([\d.]+)(%?)\s*\)$/i.exec(color.trim())
+  // Its alpha is a fourth number, or one after a slash: `rgb(0, 0, 0)`'s last is its blue.
+  const alpha = /^rgba?\((?:[^,)]*,[^,)]*,[^,)]*,|[^)]*\/)\s*([\d.]+)(%?)\s*\)$/i.exec(color.trim())
   if (alpha) {
     const value = Number(alpha[1]) / (alpha[2] ? 100 : 1)
     if (!(value > 0.5)) return null

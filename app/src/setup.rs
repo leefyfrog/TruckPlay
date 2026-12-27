@@ -1,8 +1,8 @@
 //! The companion's setup, for its onboarding: finding the game (or the player showing where it is), checking
-//! it (its version, DLCs, the profiles' map mods, the truck screens WestPlay can draw on), and installing
-//! WestPlay into it (the plugin, and the game mod built from the player's own game). The map is then built
-//! by the host (`westplay_host::maps`), for the game set up here. What setup did is kept in `setup.json`
-//! (`westplay_setup::record`): the game, and whether the onboarding was finished.
+//! it (its version, DLCs, the profiles' map mods, the truck screens TruckPlay can draw on), and installing
+//! TruckPlay into it (the plugin, and the game mod built from the player's own game). The map is then built
+//! by the host (`truckplay_host::maps`), for the game set up here. What setup did is kept in `setup.json`
+//! (`truckplay_setup::record`): the game, and whether the onboarding was finished.
 //!
 //! Errors the onboarding knows come back as keys it puts in the player's language (`notTheGame`,
 //! `gameGone`, `noPlugin`, `noDocuments`); others (the system's own) as they are.
@@ -17,24 +17,25 @@ use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
-use westplay_host::log;
-use westplay_host::maps::SetUpGame;
-use westplay_mapdata::files::GameFiles;
-use westplay_setup::game::{self, FoundBy, Game, Kind};
-use westplay_setup::plugin::{self, InstallError};
-use westplay_setup::record::Record;
-use westplay_setup::trucks::{self, Fit};
-use westplay_setup::{cab_mark, dlc, game_mod, pick, places, profiles, tablet};
+use truckplay_host::log;
+use truckplay_host::maps::SetUpGame;
+use truckplay_mapdata::files::GameFiles;
+use truckplay_setup::game::{self, FoundBy, Game, Kind};
+use truckplay_setup::game_graphics::{self, Level};
+use truckplay_setup::plugin::{self, InstallError};
+use truckplay_setup::record::Record;
+use truckplay_setup::trucks::{self, Fit};
+use truckplay_setup::{cab_mark, dlc, game_mod, pick, places, profiles, tablet};
 
 /// What setup did, and the games it set up, shared with the host (for the maps).
 pub struct SetupStore(Arc<Inner>);
 
 struct Inner {
-    /// WestPlay's config folder, where the record is kept.
+    /// TruckPlay's config folder, where the record is kept.
     dir: PathBuf,
     record: Mutex<Record>,
     game: Arc<SetUpGame>,
-    /// WestPlay's plugin, to install (`None`: this build of WestPlay has none).
+    /// TruckPlay's plugin, to install (`None`: this build of TruckPlay has none).
     plugin: Option<PathBuf>,
 }
 
@@ -57,16 +58,45 @@ impl Inner {
         self.record.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// Whether the plugin in `game` is another build's than this TruckPlay's, the version said the same (a private build
+    /// unzipped over another): put in again, as after an update. Never in a development build ([`is_update`]).
+    fn is_another_build(&self, game: &Game) -> bool {
+        !cfg!(debug_assertions)
+            && self.plugin.as_deref().is_some_and(|ours| {
+                matches!(plugin::state(game, ours), Ok(plugin::State::Missing | plugin::State::Different))
+            })
+    }
+
     fn update(&self, change: impl FnOnce(&mut Record)) -> Result<(), String> {
         let mut record = self.record.lock().unwrap_or_else(|e| e.into_inner());
         change(&mut record);
-        record.save(&self.dir).map_err(|e| format!("Couldn't save WestPlay's setup: {e}"))?;
+        record.save(&self.dir).map_err(|e| format!("Couldn't save TruckPlay's setup: {e}"))?;
         self.game.set(record.dirs());
         Ok(())
     }
 }
 
-/// WestPlay's plugin: shipped beside the app (its resources, or the app's own folder in an unbundled release
+/// How long after the app's start the probe is run: once the app itself is up.
+const PROBE_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Finds the functions the plugin hooks ahead of the game's start, so the plugin only has to look at what's kept
+/// (`truckplay_shared::probe::kept`): the game stands still while it starts. At each of the app's starts, as another
+/// graphics card or a Windows update can change them; not beside a running game, which has started already.
+pub fn ready_probe(setup: &SetupStore) {
+    let Some(probe) = setup.0.plugin.as_deref().map(|ours| ours.with_file_name(plugin::PROBE)) else { return };
+    std::thread::spawn(move || {
+        std::thread::sleep(PROBE_AFTER);
+        if !probe.is_file() || truckplay_setup::game::running() {
+            return;
+        }
+        match truckplay_shared::probe::refresh(&probe) {
+            Ok(()) => truckplay_host::log!("app: the plugin's start made ready"),
+            Err(why) => truckplay_host::log!("app: the plugin's start not made ready: {why}"),
+        }
+    });
+}
+
+/// TruckPlay's plugin: shipped beside the app (its resources, or the app's own folder in an unbundled release
 /// build); while developing, the release build of it (the one the dev loop builds and installs).
 fn plugin_file(app: &AppHandle) -> Option<PathBuf> {
     let candidates: Vec<PathBuf> = if cfg!(debug_assertions) {
@@ -79,11 +109,11 @@ fn plugin_file(app: &AppHandle) -> Option<PathBuf> {
     candidates.into_iter().find(|path| path.is_file())
 }
 
-/// WestPlay's map builder (westplay_setup::map_builder): shipped beside the app (its resources, or the app's own
-/// folder: also where a development build's is, once built with `cargo build -p westplay-maps`); `None`: maps are
-/// built in WestPlay's own process.
+/// TruckPlay's map builder (truckplay_setup::map_builder): shipped beside the app (its resources, or the app's own
+/// folder: also where a development build's is, once built with `cargo build -p truckplay-maps`); `None`: maps are
+/// built in TruckPlay's own process.
 pub fn map_builder_file(app: &AppHandle) -> Option<PathBuf> {
-    let file = westplay_setup::map_builder::FILE_NAME;
+    let file = truckplay_setup::map_builder::FILE_NAME;
     let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(file)));
     let resources = app.path().resource_dir().ok().map(|dir| dir.join(file));
     beside.into_iter().chain(resources).find(|path| path.is_file())
@@ -99,7 +129,7 @@ pub struct GameInfo {
     /// `steam`, `installed` (another store's, or SCS's own installer) or `chosen`.
     found_by: &'static str,
     version: Option<String>,
-    /// WestPlay has been tried with this version.
+    /// TruckPlay has been tried with this version.
     tested: bool,
     dlcs: usize,
 }
@@ -126,12 +156,12 @@ impl From<&Game> for GameInfo {
 pub struct SetupState {
     /// The onboarding was gone through: the companion opens on its own pages.
     finished: bool,
-    /// The game WestPlay is set up in, if it is (and it's still there): ETS2's, else the one set up, until the
+    /// The game TruckPlay is set up in, if it is (and it's still there): ETS2's, else the one set up, until the
     /// companion shows each game set up (ATS support, phase 1).
     game: Option<GameInfo>,
-    /// Every game WestPlay is set up in (still there).
+    /// Every game TruckPlay is set up in (still there).
     games: Vec<GameInfo>,
-    /// WestPlay was updated since it put its plugin and mod into a game set up: the companion puts the new ones
+    /// TruckPlay was updated since it put its plugin and mod into a game set up: the companion puts the new ones
     /// in (`install_into_game`) once the games are closed. Never in a development build (its plugin is the
     /// development loop's to install).
     updated: bool,
@@ -156,7 +186,7 @@ pub async fn setup_state(store: State<'_, SetupStore>) -> Result<SetupState, Str
         let game = record.game(Kind::Ets2).or_else(|| games.first().cloned());
         let outdated: Vec<GameInfo> = games
             .iter()
-            .filter(|game| record.finished && is_update(record.version_of(game)))
+            .filter(|game| record.finished && (is_update(record.version_of(game)) || inner.is_another_build(game)))
             .map(GameInfo::from)
             .collect();
         Ok(SetupState {
@@ -173,12 +203,12 @@ pub async fn setup_state(store: State<'_, SetupStore>) -> Result<SetupState, Str
     .await
 }
 
-/// The onboarding speaks the game's language, as WestPlay does in the cab (its words, and the map's place
+/// The onboarding speaks the game's language, as TruckPlay does in the cab (its words, and the map's place
 /// names): the one a game was last set to (the `config.cfg` written last, of either game), or one set for
-/// trying it out (`WESTPLAY_LANGUAGE`). A player who never started a game has neither: the onboarding then
+/// trying it out (`TRUCKPLAY_LANGUAGE`). A player who never started a game has neither: the onboarding then
 /// follows Windows'.
 fn onboarding_language() -> Option<String> {
-    let set = std::env::var("WESTPLAY_LANGUAGE").ok().filter(|code| !code.is_empty());
+    let set = std::env::var("TRUCKPLAY_LANGUAGE").ok().filter(|code| !code.is_empty());
     set.or_else(|| {
         let config = Kind::ALL
             .into_iter()
@@ -186,13 +216,33 @@ fn onboarding_language() -> Option<String> {
             .filter_map(|config| Some((std::fs::metadata(&config).ok()?.modified().ok()?, config)))
             .max_by_key(|(written, _)| *written)?
             .1;
-        westplay_mapdata::locale::game_language(&std::fs::read_to_string(config).ok()?)
+        truckplay_mapdata::locale::game_language(&std::fs::read_to_string(config).ok()?)
     })
 }
 
 #[tauri::command]
 pub fn game_running() -> bool {
     game::running()
+}
+
+/// How far the game's own graphics are turned down (`truckplay_setup::game_graphics`); `None`: a game never started.
+#[tauri::command]
+pub async fn game_graphics() -> Result<Option<Level>, String> {
+    blocking(|| Ok(game_graphics::level())).await
+}
+
+/// Turns them down, or puts the player's own back, with the game closed: how many of its settings are turned down now.
+#[tauri::command]
+pub async fn set_game_graphics(level: Level) -> Result<usize, String> {
+    blocking(move || {
+        let done = game_graphics::set(level);
+        match &done {
+            Ok(changed) => log!("game graphics: {level:?}, {changed} settings turned down"),
+            Err(error) => log!("game graphics: not {level:?}: {error}"),
+        }
+        done
+    })
+    .await
 }
 
 /// The player asks for the maps they picked (their folders' names; none given: every map) to be prepared again
@@ -214,24 +264,108 @@ pub async fn choose_game_folder(window: WebviewWindow, title: String) -> Result<
     .await
 }
 
+/// What's installed and what isn't: the companion's checklist, and its warning (`InstallCheck` in
+/// ui/src/companion/installCheck.ts). Quicker than [`check_game`], which builds the mod to see whether it can be.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallCheck {
+    /// TruckPlay's own files that aren't beside it.
+    missing_files: Vec<&'static str>,
+    games: Vec<InstalledGame>,
+    /// Windows has what the voice assistant needs: English speech recognition, a microphone.
+    speech: bool,
+    microphone: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledGame {
+    kind: Kind,
+    dir: PathBuf,
+    /// `missing`, `current`, or `different` (another build's).
+    plugin: &'static str,
+    /// `missing`, `current`, or `old` (the game's screens have changed since, or it can't be read).
+    screens: &'static str,
+    other_app: bool,
+    /// The game has its list of internet stations.
+    radio: bool,
+}
+
+#[tauri::command]
+pub async fn check_install(app: AppHandle, store: State<'_, SetupStore>) -> Result<InstallCheck, String> {
+    let inner = store.0.clone();
+    let mut missing_files = Vec::new();
+    if inner.plugin.is_none() {
+        missing_files.push(plugin::FILE_NAME);
+    }
+    if !inner.plugin.as_deref().is_some_and(|ours| ours.with_file_name(plugin::PROBE).is_file()) {
+        missing_files.push(plugin::PROBE);
+    }
+    if map_builder_file(&app).is_none() {
+        missing_files.push(truckplay_setup::map_builder::FILE_NAME);
+    }
+    if !cfg!(debug_assertions) && !app.path().resource_dir().is_ok_and(|dir| dir.join("ui/cabin.html").is_file()) {
+        missing_files.push("ui");
+    }
+    blocking(move || {
+        let games: Vec<InstalledGame> = inner
+            .record()
+            .games()
+            .into_iter()
+            .map(|game| InstalledGame {
+                plugin: match inner.plugin.as_deref().map(|ours| plugin::state(&game, ours)) {
+                    Some(Ok(plugin::State::Current)) => "current",
+                    Some(Ok(plugin::State::Missing)) => "missing",
+                    _ if game.plugins_dir().join(plugin::FILE_NAME).is_file() => "different",
+                    _ => "missing",
+                },
+                screens: screens_state(&game),
+                other_app: !plugin::other_apps(&game).is_empty(),
+                radio: places::game_documents(game.kind).is_some_and(|dir| dir.join("live_streams.sii").is_file()),
+                kind: game.kind,
+                dir: game.dir,
+            })
+            .collect();
+        let (speech, microphone) = truckplay_host::assistant::ready();
+        let check = InstallCheck { missing_files, games, speech, microphone };
+        log!("setup: checklist: {check:?}");
+        Ok(check)
+    })
+    .await
+}
+
+/// TruckPlay's mod (the truck screens it draws on) for `game`.
+fn screens_state(game: &Game) -> &'static str {
+    let Some(ours) = places::truckplay_documents().map(|dir| dir.join(game_mod::file_name(game.kind))) else {
+        return "missing";
+    };
+    if !ours.is_file() {
+        return "missing";
+    }
+    match GameFiles::install(&game.dir) {
+        Ok(files) if game_mod::game_screens_current(&files, &ours) => "current",
+        _ => "old",
+    }
+}
+
 /// What a check of the game found.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameCheck {
     game: GameInfo,
-    /// How many DLCs the game has (`westplay_setup::dlc`: one per Steam app, paint jobs and flags packs
+    /// How many DLCs the game has (`truckplay_setup::dlc`: one per Steam app, paint jobs and flags packs
     /// included).
     dlcs: usize,
     /// Those that change the map (map expansions, and trailer packs with their companies), by name.
     map_dlcs: Vec<String>,
     /// The player's profiles, the most recently saved first.
     profiles: Vec<ProfileCheck>,
-    /// The trucks WestPlay is made for (`westplay_setup::trucks`), and whether the player can have it in
-    /// each: `ready`, `notInGame`, or `notYet` (in the game, but WestPlay doesn't draw on its screen yet).
+    /// The trucks TruckPlay is made for (`truckplay_setup::trucks`), and whether the player can have it in
+    /// each: `ready`, `notInGame`, or `notYet` (in the game, but TruckPlay doesn't draw on its screen yet).
     trucks: Vec<TruckCheck>,
-    /// Why WestPlay's mod can't be built from this game, if it can't (a game version it doesn't know yet).
+    /// Why TruckPlay's mod can't be built from this game, if it can't (a game version it doesn't know yet).
     mod_problem: Option<String>,
-    /// WestPlay's plugin in the game: `missing`, `current`, or `different` (another version of it).
+    /// TruckPlay's plugin in the game: `missing`, `current`, or `different` (another version of it).
     plugin: &'static str,
     /// Other CarPlay apps installed in the game, which take the trucks' screens (`ymnOne`): to be removed.
     other_apps: Vec<&'static str>,
@@ -252,15 +386,15 @@ pub struct TruckCheck {
 #[serde(rename_all = "camelCase")]
 pub struct ProfileCheck {
     name: String,
-    /// Its folder: the host's state of its map names it (`westplay_host::maps::ProfileMap`).
+    /// Its folder: the host's state of its map names it (`truckplay_host::maps::ProfileMap`).
     dir: String,
     /// The map it plays: `europe`, or a standalone map mod's.
     map: String,
     /// The mods that change its map, as the game names them.
     map_mods: Vec<String>,
-    /// Map mods WestPlay couldn't read (a format it doesn't know): their roads are left out of its map.
+    /// Map mods TruckPlay couldn't read (a format it doesn't know): their roads are left out of its map.
     unreadable: usize,
-    /// It plays HVT's map, which WestPlay doesn't allow (no map for it; nothing of it named).
+    /// It plays HVT's map, which TruckPlay doesn't allow (no map for it; nothing of it named).
     hvt_map: bool,
 }
 
@@ -337,7 +471,7 @@ pub async fn check_game(dir: PathBuf, store: State<'_, SetupStore>) -> Result<Ga
 /// The mod built for `game` and its installed mods, and the marks of the vehicles its tablet shows nothing in
 /// (`tablet::write_apart`).
 ///
-/// Each step is logged before it starts: one that ends WestPlay (a mod read wrong, 2026-11-06: the companion
+/// Each step is logged before it starts: one that ends TruckPlay (a mod read wrong, 2026-11-06: the companion
 /// closing as Install is pressed) is the last line, with the mods it was reading.
 fn build_mod(game: &Game) -> Result<(Vec<u8>, game_mod::Built, Vec<u64>), String> {
     log!("setup: the mod: reading the game's files");
@@ -352,10 +486,20 @@ fn build_mod(game: &Game) -> Result<(Vec<u8>, game_mod::Built, Vec<u64>), String
     let (mod_trucks, apart) = tablet::mod_trucks_and_marks(&mods);
     log!("setup: the mod: the trucks' dashboard scripts ({} of the mods' trucks' slots)", mod_trucks.len());
     let marks = cab_mark::for_tablet(&files, &mods, &mod_trucks, &profiles_mods(game));
+    say_cluster(&marks);
     log!("setup: the mod: made");
     let (bytes, built) = game_mod::build(&files, &mod_trucks, &marks).map_err(|e| e.to_string())?;
     log!("setup: the mod: made, {} bytes", bytes.len());
     Ok((bytes, built, apart))
+}
+
+/// Whether TruckPlay's instrument cluster has a display in the game, in the log.
+fn say_cluster(marks: &cab_mark::Marks) {
+    match (marks.cluster, &marks.no_cluster) {
+        (Some(shape), _) => log!("setup: the instrument cluster goes on the Smart Dash ({shape:.2} to 1)"),
+        (None, Some(why)) => log!("setup: the instrument cluster not in: {why}"),
+        (None, None) => log!("setup: the instrument cluster not in: no Smart Dash dashboard of its own found"),
+    }
 }
 
 /// Each of the game's profiles' active mods' files, as it lists them: which dashboard scripts the profiles load
@@ -376,13 +520,13 @@ fn installed_mod_files(game: &Game) -> Vec<PathBuf> {
 /// How often the installed mods are looked at for trucks the tablet isn't in yet, and mod vehicles' screens.
 const MODS_LOOK: Duration = Duration::from_secs(30);
 
-/// What WestPlay's mod was last worked out from: the game (its folder, version and DLCs), each installed mod's
+/// What TruckPlay's mod was last worked out from: the game (its folder, version and DLCs), each installed mod's
 /// files (their path, size and when they last changed), and each profile's `profile.sii` (when it last changed: its
 /// active mods, which decide the copy of a dashboard script the cab's mark goes in).
 type ModsStamp =
     (PathBuf, Option<String>, usize, Vec<(PathBuf, u64, Option<SystemTime>)>, Vec<(PathBuf, Option<SystemTime>)>);
 
-/// Keeps WestPlay's mod as the installed mods want it: the tablet in every truck with its slots, the game's and its
+/// Keeps TruckPlay's mod as the installed mods want it: the tablet in every truck with its slots, the game's and its
 /// installed mods' (owner 2026-10-24: "any truck, of any mod"), the game's own screens as the game has them (a DLC
 /// installed since, a game update), and the cab's mark in those trucks' dashboards the game's own scripts (`cab_mark`:
 /// a mod's copy of one loaded, or another installed). While the game is closed, once the
@@ -396,8 +540,8 @@ pub fn watch_installed_mods(store: &SetupStore) {
             std::thread::sleep(MODS_LOOK);
         }
     };
-    if let Err(error) = std::thread::Builder::new().name("westplay-mods".into()).spawn(watch) {
-        log!("setup: can't watch the installed mods for WestPlay's mod: {error}");
+    if let Err(error) = std::thread::Builder::new().name("truckplay-mods".into()).spawn(watch) {
+        log!("setup: can't watch the installed mods for TruckPlay's mod: {error}");
     }
 }
 
@@ -415,7 +559,7 @@ fn look_at_mods(inner: &Inner, looked: &mut HashMap<PathBuf, ModsStamp>) {
 
 /// [`look_at_mods`] at `game`.
 fn look_at_game_mods(game: &Game, looked: &mut HashMap<PathBuf, ModsStamp>) {
-    let Some(ours) = places::westplay_documents().map(|dir| dir.join(game_mod::file_name(game.kind))) else { return };
+    let Some(ours) = places::truckplay_documents().map(|dir| dir.join(game_mod::file_name(game.kind))) else { return };
     // Not set up yet (setup makes it), or the game has it open.
     if !ours.is_file() || game::running() {
         return;
@@ -473,7 +617,7 @@ fn look_at_game_mods(game: &Game, looked: &mut HashMap<PathBuf, ModsStamp>) {
     let marks_current = cab_mark::current(&marks, &ours);
     if wanted != present || !game_screens_current || !marks_current {
         if !game_screens_current {
-            log!("setup: the game's screens in WestPlay's mod aren't as the game has them (a DLC since, an update)");
+            log!("setup: the game's screens in TruckPlay's mod aren't as the game has them (a DLC since, an update)");
         }
         let made = game_mod::build(&files, &mod_trucks, &marks).map_err(|error| error.to_string());
         let made = made.and_then(|(bytes, built)| {
@@ -484,10 +628,10 @@ fn look_at_game_mods(game: &Game, looked: &mut HashMap<PathBuf, ModsStamp>) {
         let built = match made {
             Ok(built) => built,
             // Tried again at the next look.
-            Err(error) => return log!("setup: WestPlay's mod not made again for the installed mods: {error}"),
+            Err(error) => return log!("setup: TruckPlay's mod not made again for the installed mods: {error}"),
         };
         log!(
-            "setup: WestPlay's mod made again: the tablet at {} places (was {}), {} of them the mods' trucks'; the \
+            "setup: TruckPlay's mod made again: the tablet at {} places (was {}), {} of them the mods' trucks'; the \
              cab's mark in {} dashboards",
             wanted.len(),
             present.len(),
@@ -497,6 +641,7 @@ fn look_at_game_mods(game: &Game, looked: &mut HashMap<PathBuf, ModsStamp>) {
         for (script, why) in &marks.left {
             log!("setup: the cab's mark not in {script}: {why}");
         }
+        say_cluster(&marks);
     }
     looked.insert(game.dir.clone(), stamp);
 }
@@ -524,13 +669,13 @@ pub struct InstallReport {
     plugin: PluginOutcome,
     /// Why the mod couldn't be built or written, if it couldn't.
     mod_error: Option<String>,
-    /// Everything's in: WestPlay is set up in this game (its map is built next).
+    /// Everything's in: TruckPlay is set up in this game (its map is built next).
     done: bool,
 }
 
-/// Installs WestPlay into the game in `dir`: its mod, built from this game, into WestPlay's own folder (the
+/// Installs TruckPlay into the game in `dir`: its mod, built from this game, into TruckPlay's own folder (the
 /// plugin mounts it into the game: `game_mod`), and its plugin into the game's plugins folder (with
-/// `administrator`, through Windows' prompt, for that one copy). Once both are in, WestPlay is set up in this
+/// `administrator`, through Windows' prompt, for that one copy). Once both are in, TruckPlay is set up in this
 /// game.
 #[tauri::command]
 pub async fn install_into_game(
@@ -542,6 +687,12 @@ pub async fn install_into_game(
     blocking(move || {
         log!("setup: installing into {}{}", dir.display(), if administrator { ", as administrator" } else { "" });
         let game = Game::recognise(&dir).ok_or("gameGone")?;
+        // Nothing's changed while a game runs (as uninstalling): its profiles are its own as it's played, and written
+        // over by it.
+        if game::running() {
+            log!("setup: not installed: the game is running");
+            return Ok(InstallReport { plugin: PluginOutcome::InUse, mod_error: None, done: false });
+        }
         let mod_error = install_mod(&game).err();
         log!("setup: the plugin into {}", game.plugins_dir().display());
         let plugin = match inner.plugin.as_deref() {
@@ -559,27 +710,30 @@ pub async fn install_into_game(
     .await
 }
 
-/// The mod into WestPlay's own folder; then, from a game WestPlay 1.2 set up, its copy taken out of the game's
+/// The mod into TruckPlay's own folder; then, from a game WestPlay 1.2 set up, its copy taken out of the game's
 /// `mod` folder and out of each profile's active mods (the game closed: the companion installs only then).
 /// Two copies would stop the game when a screen starts, and the plugin doesn't mount its own while the old one
 /// is there.
 fn install_mod(game: &Game) -> Result<(), String> {
     let (bytes, built, apart) = build_mod(game)?;
+    for why in &built.left {
+        log!("setup: a truck keeps the game's own screen: {why}");
+    }
     if let Some(why) = &built.not_sharp {
         log!("setup: the 7\" Scania screen stays at the game's size: {why}");
     }
-    let ours = places::westplay_documents().ok_or("noDocuments")?;
+    let ours = places::truckplay_documents().ok_or("noDocuments")?;
     log!("setup: the mod: written into {}", ours.display());
     game_mod::install(&bytes, &ours, game.kind).map_err(|e| format!("Couldn't write the mod: {e}"))?;
     tablet::write_apart(&apart, &ours, game.kind).map_err(|e| format!("Couldn't write the mod: {e}"))?;
     if let Some(documents) = places::game_documents(game.kind) {
         log!("setup: the mod: WestPlay 1.2's old copy taken out of the game's mods and profiles");
-        westplay_setup::uninstall::remove_mod(&documents)
+        truckplay_setup::uninstall::remove_mod(&documents)
             .map_err(|e| format!("Couldn't take the old mod out of the game's mod folder: {e}"))?;
         let users = places::steam_users();
-        let profiles = westplay_setup::uninstall::remove_from_profiles(game.kind, &documents, &users);
+        let profiles = truckplay_setup::uninstall::remove_from_profiles(game.kind, &documents, &users);
         for (file, error) in &profiles.failed {
-            log!("setup: WestPlay's old mod left in {}: {error}", file.display());
+            log!("setup: TruckPlay's old mod left in {}: {error}", file.display());
         }
     }
     Ok(())
@@ -599,14 +753,16 @@ fn install_plugin(game: &Game, ours: &Path, administrator: bool) -> PluginOutcom
         Err(InstallError::InUse) => PluginOutcome::InUse,
         Err(InstallError::NeedsAdministrator) => PluginOutcome::NeedsAdministrator,
         Err(InstallError::Declined) => PluginOutcome::Declined,
-        Err(InstallError::Io(error)) => PluginOutcome::Failed { error: error.to_string() },
+        Err(error @ (InstallError::Io(_) | InstallError::File(..))) => {
+            PluginOutcome::Failed { error: error.to_string() }
+        }
     }
 }
 
-/// This WestPlay's version.
+/// This TruckPlay's version.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Whether this WestPlay is another version than the one that put its plugin and mod into the game
+/// Whether this TruckPlay is another version than the one that put its plugin and mod into the game
 /// (`installed_by`; none: one from before versions were kept). Never in a development build.
 fn is_update(installed_by: Option<&str>) -> bool {
     !cfg!(debug_assertions) && installed_by != Some(VERSION)
@@ -623,20 +779,20 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + 
     tauri::async_runtime::spawn_blocking(work).await.map_err(|e| e.to_string())?
 }
 
-/// What taking WestPlay out of the game did. Mirrored by the companion's `UninstallReport`.
+/// What taking TruckPlay out of the game did. Mirrored by the companion's `UninstallReport`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UninstallReport {
     plugin: PluginOutcome,
     mod_error: Option<String>,
-    /// Profiles WestPlay was taken out of, and those it couldn't be (left as they were).
+    /// Profiles TruckPlay was taken out of, and those it couldn't be (left as they were).
     profiles_changed: usize,
     profiles_failed: usize,
-    /// WestPlay is out of the game (its plugin and mod gone): its own data can go next ([`leave_pc`]).
+    /// TruckPlay is out of the game (its plugin and mod gone): its own data can go next ([`leave_pc`]).
     done: bool,
 }
 
-/// Takes WestPlay out of the games it's set up in, the games closed: out of each profile's active mods (each
+/// Takes TruckPlay out of the games it's set up in, the games closed: out of each profile's active mods (each
 /// checked, written whole), its screens mod, then its plugin (with `administrator`, through Windows' prompt,
 /// for that one file). Its own data stays until [`leave_pc`].
 #[tauri::command]
@@ -646,6 +802,12 @@ pub async fn uninstall_from_game(administrator: bool, store: State<'_, SetupStor
         if game::running() {
             return Err("gameRunning".into());
         }
+        // The game's own graphics as the player had them, while it's still known what they were.
+        if game_graphics::level().is_some_and(|level| level != Level::Own)
+            && let Err(error) = game_graphics::set(Level::Own)
+        {
+            log!("uninstall: the game's graphics stay turned down: {error}");
+        }
         // Out of each game set up; with none (or they're gone), ETS2's profiles all the same, as before.
         let set_up = inner.record().games();
         let kinds: Vec<Kind> =
@@ -654,19 +816,19 @@ pub async fn uninstall_from_game(administrator: bool, store: State<'_, SetupStor
         let (mut profiles_changed, mut profiles_failed, mut mod_error) = (0, 0, None);
         for kind in kinds {
             let documents = places::game_documents(kind).ok_or("noDocuments")?;
-            let profiles = westplay_setup::uninstall::remove_from_profiles(kind, &documents, &users);
+            let profiles = truckplay_setup::uninstall::remove_from_profiles(kind, &documents, &users);
             profiles_changed += profiles.changed;
             profiles_failed += profiles.failed.len();
             let removed =
-                westplay_setup::uninstall::remove_mod(&documents).and_then(|()| match places::westplay_documents() {
-                    Some(ours) => westplay_setup::uninstall::remove_mod_from(&ours, kind),
+                truckplay_setup::uninstall::remove_mod(&documents).and_then(|()| match places::truckplay_documents() {
+                    Some(ours) => truckplay_setup::uninstall::remove_mod_from(&ours, kind),
                     None => Ok(()),
                 });
             if let Err(error) = removed {
                 mod_error.get_or_insert(error.to_string());
             }
         }
-        // No game set up (or it's gone): no plugin of WestPlay's anywhere to take out. Of several, the first that
+        // No game set up (or it's gone): no plugin of TruckPlay's anywhere to take out. Of several, the first that
         // couldn't be taken out says why.
         let mut plugin = PluginOutcome::Installed;
         for game in &set_up {
@@ -677,7 +839,9 @@ pub async fn uninstall_from_game(administrator: bool, store: State<'_, SetupStor
                 Err(InstallError::InUse) => PluginOutcome::InUse,
                 Err(InstallError::NeedsAdministrator) => PluginOutcome::NeedsAdministrator,
                 Err(InstallError::Declined) => PluginOutcome::Declined,
-                Err(InstallError::Io(error)) => PluginOutcome::Failed { error: error.to_string() },
+                Err(error @ (InstallError::Io(_) | InstallError::File(..))) => {
+                    PluginOutcome::Failed { error: error.to_string() }
+                }
             };
             if matches!(plugin, PluginOutcome::Installed) {
                 plugin = outcome;
@@ -689,27 +853,31 @@ pub async fn uninstall_from_game(administrator: bool, store: State<'_, SetupStor
     .await
 }
 
-/// The companion's own browser data (its window's WebView2 profile): in use until WestPlay ends.
+/// The companion's own browser data (its window's WebView2 profile): in use until TruckPlay ends.
 const COMPANION_BROWSER: &str = "EBWebView";
 /// How long a folder still in use (a browser that hasn't let go of its files yet) is tried again.
 const IN_USE_FOR: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// WestPlay's data leaves the PC while the companion shows it going (the uninstall's spinner), once it's out of
+/// TruckPlay's data leaves the PC while the companion shows it going (the uninstall's spinner), once it's out of
 /// the game: the engine stops (the screen's and the players' browsers, and with them the files they hold),
 /// then the players' browsers go with every sign-in, and unless `keep`, the maps, the player's own wallpapers
 /// and icon sets, and the settings; the setup record either way (a reinstall starts with the onboarding).
 /// Each is tried again while a browser that has just closed still holds it. Left for [`leave_pc`]: what's in
-/// use until WestPlay ends (the companion's own browser data, the logs), and anything still held here.
+/// use until TruckPlay ends (the companion's own browser data, the logs), and anything still held here.
 #[tauri::command]
 pub async fn remove_data(keep: bool, app: AppHandle, store: State<'_, SetupStore>) -> Result<(), String> {
     let config = store.0.dir.clone();
     let data = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
     blocking(move || {
         crate::stop_host(&app);
+        // It no longer starts with Windows either.
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = truckplay_setup::autostart::set(&exe, false);
+        }
         let until = std::time::Instant::now() + IN_USE_FOR;
         let kept = |path: &Path| {
             path.file_name().is_some_and(|name| {
-                name == COMPANION_BROWSER || (keep && (name == "maps" || name == westplay_host::customize::FOLDER))
+                name == COMPANION_BROWSER || (keep && (name == "maps" || name == truckplay_host::customize::FOLDER))
             })
         };
         let mut left = Vec::new();
@@ -718,13 +886,13 @@ pub async fn remove_data(keep: bool, app: AppHandle, store: State<'_, SetupStore
                 left.push(path);
             }
         }
-        let settings = if keep { config.join(westplay_setup::record::FILE_NAME) } else { config };
+        let settings = if keep { config.join(truckplay_setup::record::FILE_NAME) } else { config };
         if !remove_soon(&settings, until) {
             left.push(settings);
         }
         if !left.is_empty() {
             let names: Vec<String> = left.iter().map(|path| path.display().to_string()).collect();
-            log!("[uninstall] still in use, left for when WestPlay has ended: {}", names.join(", "));
+            log!("[uninstall] still in use, left for when TruckPlay has ended: {}", names.join(", "));
         }
         Ok(())
     })
@@ -744,8 +912,8 @@ fn remove_soon(path: &Path, until: std::time::Instant) -> bool {
     }
 }
 
-/// WestPlay leaves the PC (after [`remove_data`]): a hidden step waits for WestPlay to end, removes what was in
-/// use until then (the companion's own browser data, the logs in Documents\WestPlay, the data and settings
+/// TruckPlay leaves the PC (after [`remove_data`]): a hidden step waits for TruckPlay to end, removes what was in
+/// use until then (the companion's own browser data, the logs in Documents\TruckPlay, the data and settings
 /// folders themselves unless `keep`, and anything [`remove_data`] couldn't), and, if it was installed, runs its
 /// uninstaller quietly, which takes the app itself away. Then it quits.
 #[tauri::command]
@@ -759,15 +927,15 @@ pub fn leave_pc(keep: bool, app: AppHandle, store: State<SetupStore>) -> Result<
             .flatten()
             .map(|entry| entry.path())
             .filter(|path| {
-                path.file_name().is_none_or(|name| name != "maps" && name != westplay_host::customize::FOLDER)
+                path.file_name().is_none_or(|name| name != "maps" && name != truckplay_host::customize::FOLDER)
             })
-            .chain([config.join(westplay_setup::record::FILE_NAME)])
+            .chain([config.join(truckplay_setup::record::FILE_NAME)])
             .collect()
     } else {
         vec![data, config]
     };
     if let Some(documents) = places::documents() {
-        paths.push(documents.join("WestPlay"));
+        paths.push(documents.join(truckplay_setup::renamed::FOLDER));
     }
     let uninstaller = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("uninstall.exe")));
     after_exit(&paths, uninstaller.filter(|path| path.is_file()).as_deref())?;
@@ -775,7 +943,7 @@ pub fn leave_pc(keep: bool, app: AppHandle, store: State<SetupStore>) -> Result<
     Ok(())
 }
 
-/// Starts a step with no window at all (PowerShell, hidden): it waits for this WestPlay to end (its process
+/// Starts a step with no window at all (PowerShell, hidden): it waits for this TruckPlay to end (its process
 /// gone, not a guess at the time), removes `paths` (folders or files), each tried again while a browser that
 /// has just closed still holds it, and starts `uninstaller` quietly, if there is one.
 fn after_exit(paths: &[PathBuf], uninstaller: Option<&Path>) -> Result<(), String> {
@@ -791,7 +959,7 @@ fn after_exit(paths: &[PathBuf], uninstaller: Option<&Path>) -> Result<(), Strin
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("Couldn't remove WestPlay's data: {e}"))
+        .map_err(|e| format!("Couldn't remove TruckPlay's data: {e}"))
 }
 
 /// The step's script: wait for process `pid` to end (a minute at most), then remove each of `paths`, trying
@@ -800,8 +968,8 @@ fn after_exit_script(pid: u32, paths: &[PathBuf]) -> String {
     let list: Vec<String> = paths.iter().map(|path| quoted(path)).collect();
     [
         "$ErrorActionPreference = 'SilentlyContinue'".to_owned(),
-        format!("$westplay = Get-Process -Id {pid}"),
-        "if ($westplay) { $westplay.WaitForExit(60000) | Out-Null }".to_owned(),
+        format!("$truckplay = Get-Process -Id {pid}"),
+        "if ($truckplay) { $truckplay.WaitForExit(60000) | Out-Null }".to_owned(),
         format!("foreach ($path in @({})) {{", list.join(", ")),
         "  for ($try = 0; $try -lt 60 -and (Test-Path -LiteralPath $path); $try++) {".to_owned(),
         "    Remove-Item -LiteralPath $path -Recurse -Force".to_owned(),
@@ -846,11 +1014,11 @@ mod tests {
     }
 
     #[test]
-    fn the_step_waits_for_westplay_then_removes_each_path_quoted() {
-        let script = after_exit_script(4242, &[PathBuf::from(r"C:\Users\O'Brien\WestPlay")]);
+    fn the_step_waits_for_truckplay_then_removes_each_path_quoted() {
+        let script = after_exit_script(4242, &[PathBuf::from(r"C:\Users\O'Brien\TruckPlay")]);
         assert!(script.contains("Get-Process -Id 4242"));
         assert!(script.contains("WaitForExit"));
-        assert!(script.contains(r"@('C:\Users\O''Brien\WestPlay')"));
+        assert!(script.contains(r"@('C:\Users\O''Brien\TruckPlay')"));
     }
 
     /// The real step, hidden: it waits for a process still running (a short ping) to end, then removes a folder.
@@ -859,7 +1027,7 @@ mod tests {
     fn the_hidden_step_removes_a_folder_once_the_process_has_ended() {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let folder = std::env::temp_dir().join(format!("westplay-after-exit-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("truckplay-after-exit-{}", std::process::id()));
         std::fs::create_dir_all(folder.join("inside")).unwrap();
         std::fs::write(folder.join("inside").join("file.txt"), "x").unwrap();
         let mut waiting = std::process::Command::new("ping")

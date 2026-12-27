@@ -1,8 +1,8 @@
-//! The cab's mark (`westplay_shared::CAB_MARK_WIDTH`), in the dashboard scripts of every truck the tablet goes in.
+//! The cab's mark (`truckplay_shared::CAB_MARK_WIDTH`), in the dashboard scripts of every truck the tablet goes in.
 //!
 //! The camera system takes the cab being drawn for the camera in it: the game draws a truck's screen scripts every
 //! frame the camera is in the cab, wherever the player looks, and never from outside. A truck whose screen is
-//! WestPlay's tells it by that screen; WestPlay's tablet can't, being drawn with the cab's models, left out as the
+//! TruckPlay's tells it by that screen; TruckPlay's tablet can't, being drawn with the cab's models, left out as the
 //! player looks away from it (owner 2026-10-25: the music muffled as the head turned in the interior; "either you
 //! are in the interior, or you are not"). Every interior has a dashboard script (its cluster's display,
 //! `dashboard_path`), drawn as the screens' are: the mark, a fully transparent image a unit square in its corner,
@@ -16,16 +16,20 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use westplay_mapdata::archive::Archive;
-use westplay_mapdata::files::{GameFiles, Mount};
-use westplay_mapdata::sii;
+use truckplay_mapdata::archive::Archive;
+use truckplay_mapdata::files::{GameFiles, Mount};
+use truckplay_mapdata::sii;
 
 use crate::tablet::{self, Spot};
 
 /// The mark's texture's name, beside the screens' (`game_mod::SCREEN_DIR`).
 pub(crate) const TEXTURE: &str = "cab_mark";
+/// The instrument cluster's texture's name (`truckplay_shared::CLUSTER_WIDTH`), and the file in the mod saying the shape of
+/// the display it's on (its width to its height; empty: on none).
+pub(crate) const CLUSTER: &str = "cluster";
+pub(crate) const SHAPE: &str = "material/ui/truckplay/cluster_shape.txt";
 /// The dashboard scripts the mod has the mark in, a path a line: what [`current`] compares.
-pub(crate) const LIST: &str = "material/ui/westplay/cab_marks.txt";
+pub(crate) const LIST: &str = "material/ui/truckplay/cab_marks.txt";
 
 /// The dashboard scripts to have the mark in, and those left as they are.
 #[derive(Debug, Default, PartialEq)]
@@ -34,9 +38,18 @@ pub struct Marks {
     pub scripts: Vec<(String, Vec<u8>)>,
     /// A script left as it is: its path and why.
     pub left: Vec<(String, String)>,
+    /// The shape of the display TruckPlay's instrument cluster goes on (its width to its height); `None`: on none.
+    pub cluster: Option<f32>,
+    /// Why it goes on none, where there's a display for it.
+    pub no_cluster: Option<String>,
 }
 
 impl Marks {
+    /// What the mod says of the cluster ([`SHAPE`]).
+    pub(crate) fn shape_text(&self) -> String {
+        self.cluster.map_or_else(String::new, |shape| format!("{shape:.4}\n"))
+    }
+
     /// The list kept in the mod ([`LIST`]).
     pub(crate) fn list(&self) -> String {
         self.scripts.iter().map(|(path, _)| format!("{path}\n")).collect()
@@ -50,9 +63,14 @@ impl Marks {
 pub fn for_tablet(game: &GameFiles, mods: &[PathBuf], mod_trucks: &[Spot], profiles: &[Vec<PathBuf>]) -> Marks {
     let own = tablet::trucks(game).unwrap_or_default();
     let trucks: BTreeSet<&str> = own.iter().chain(mod_trucks).map(|spot| spot.truck.as_str()).collect();
-    let mods: Vec<(PathBuf, GameFiles)> =
-        mods.iter().filter_map(|path| Some((path.clone(), mounted(path)?))).collect();
-    marks(game, &mods, &trucks, profiles)
+    let (mut open, mut closed) = (Vec::new(), Vec::new());
+    for path in mods {
+        match mounted(path) {
+            Some(files) => open.push((path.clone(), files)),
+            None => closed.push(path.clone()),
+        }
+    }
+    marks(game, &open, &closed, &trucks, profiles)
 }
 
 /// A mod's files, mounted alone; `None` if it can't be opened.
@@ -64,7 +82,7 @@ fn mounted(path: &Path) -> Option<GameFiles> {
 /// The marks for `trucks`' interiors' dashboard scripts, from `game` and `mods` (each mounted alone, by its files).
 ///
 /// Only the game's own scripts are marked, in the game's own copy: never a mod's script, nor a mod's copy of a game
-/// script (owner 2026-11-16: WestPlay works on no vehicle it doesn't support but for the tablet; WestPlay's mod is
+/// script (owner 2026-11-16: TruckPlay works on no vehicle it doesn't support but for the tablet; TruckPlay's mod is
 /// mounted on TruckersMP too, where the player's mods aren't, and a Škoda car mod's script replaced TruckersMP's own
 /// Škoda Superb's there and stopped the game). A mod truck naming a game script (the PGR the game's Scania
 /// dashboard) gets it marked. Marked when every profile loads the game's copy (`profiles`: each one's active mods'
@@ -72,32 +90,54 @@ fn mounted(path: &Path) -> Option<GameFiles> {
 /// and doesn't count (owner 2026-11-06: a VNL 2025 dashboard mod installed from the Workshop, active in no profile,
 /// kept the mark out of the VNL 2025 and its tablet's music muffled). No profile loading any (no profile yet): marked
 /// if every installed copy is the game's.
-fn marks(game: &GameFiles, mods: &[(PathBuf, GameFiles)], trucks: &BTreeSet<&str>, profiles: &[Vec<PathBuf>]) -> Marks {
+///
+/// One of `closed` (mods that can't be opened) over the copy a profile loads may bring its own: then it's left as it is,
+/// so a dashboard mod keeps its dashboard rather than having the game's put over it.
+fn marks(
+    game: &GameFiles,
+    mods: &[(PathBuf, GameFiles)],
+    closed: &[PathBuf],
+    trucks: &BTreeSet<&str>,
+    profiles: &[Vec<PathBuf>],
+) -> Marks {
     let sources = || std::iter::once(game).chain(mods.iter().map(|(_, files)| files));
     let paths: BTreeSet<String> = sources().flat_map(|files| dashboards(files, trucks)).collect();
     let by_files: std::collections::HashMap<&Path, &GameFiles> =
         mods.iter().map(|(path, files)| (path.as_path(), files)).collect();
     let mut found = Marks::default();
+    let displays = cluster_scripts(game, trucks);
     for path in paths {
         let read = |files: &GameFiles| files.read(&path).ok().flatten();
         // The copy each profile loads: its topmost active mod's that has it, or the game's.
         let mut loaded: Vec<Vec<u8>> = Vec::new();
+        let mut hidden = false;
         for active in profiles {
-            let copy = active.iter().rev().filter_map(|files| by_files.get(files.as_path())).find_map(|files| read(files));
+            let mut copy = None;
+            for files in active.iter().rev() {
+                hidden |= closed.contains(files);
+                copy = by_files.get(files.as_path()).and_then(|files| read(files));
+                if copy.is_some() {
+                    break;
+                }
+            }
             if let Some(copy) = copy.or_else(|| read(game))
                 && !loaded.contains(&copy)
             {
                 loaded.push(copy);
             }
         }
-        // Only the game's own script, never a mod's (owner 2026-11-16: WestPlay works on no vehicle it doesn't
-        // support but for the tablet): WestPlay's mod is mounted where the player's mods aren't (TruckersMP), and a
+        // Only the game's own script, never a mod's (owner 2026-11-16: TruckPlay works on no vehicle it doesn't
+        // support but for the tablet): TruckPlay's mod is mounted where the player's mods aren't (TruckersMP), and a
         // mod's copy there replaced TruckersMP's own script at its path (a Škoda car mod's `skoda.sii` over
         // TruckersMP's Škoda Superb's: its text styles missing, the game stopped).
         let Some(own) = read(game) else {
             found.left.push((path, "not the game's own (a mod's script)".into()));
             continue;
         };
+        if hidden {
+            found.left.push((path, "a profile loads a mod that can't be opened, which may bring its own".into()));
+            continue;
+        }
         if !loaded.iter().all(|copy| *copy == own) {
             found.left.push((path, "a profile loads a mod's copy".into()));
             continue;
@@ -111,11 +151,60 @@ fn marks(game: &GameFiles, mods: &[(PathBuf, GameFiles)], trucks: &BTreeSet<&str
             .map_err(|_| "not UTF-8 text".to_owned())
             .and_then(|text| crate::game_mod::patch_dashboard_script(&text, TEXTURE));
         match marked {
+            Ok(text) if displays.contains(&path) => {
+                // TruckPlay's instrument cluster over all of it; the mark alone where that can't be.
+                let text = match crate::game_mod::patch_cluster_script(&text, CLUSTER) {
+                    Ok((text, shape)) => {
+                        found.cluster = Some(shape);
+                        // The cluster without the blind spots' warnings, where a script isn't as expected.
+                        crate::game_mod::patch_blind_spots(&text).unwrap_or(text)
+                    }
+                    Err(why) => {
+                        found.no_cluster = Some(format!("{path}: {why}"));
+                        text
+                    }
+                };
+                found.scripts.push((path, text.into_bytes()));
+            }
             Ok(text) => found.scripts.push((path, text.into_bytes())),
             Err(why) => found.left.push((path, why)),
         }
     }
     found
+}
+
+/// The dashboard scripts of the interiors whose dashboard is one display (the Scania S and R's Smart Dash), which no other
+/// interior has: TruckPlay's instrument cluster goes on them.
+fn cluster_scripts(game: &GameFiles, trucks: &BTreeSet<&str>) -> BTreeSet<String> {
+    use crate::game_mod::{CLUSTER_INTERIORS, CLUSTER_NAMED};
+    let named = |dirs: &[String], display: bool| -> BTreeSet<String> {
+        let mut paths = BTreeSet::new();
+        for dir in dirs {
+            for name in game.list(dir).unwrap_or_default().iter().filter(|name| name.ends_with(".sii")) {
+                if (name.contains(CLUSTER_NAMED) && CLUSTER_INTERIORS.contains(&dir.as_str())) != display {
+                    continue;
+                }
+                for unit in sii::read_units(game, &format!("{dir}/{name}")).unwrap_or_default() {
+                    if let Some(script) = unit.get("dashboard_path") {
+                        paths.insert(script.trim_start_matches('/').to_owned());
+                    }
+                }
+            }
+        }
+        paths
+    };
+    let displays: Vec<String> = CLUSTER_INTERIORS.iter().map(|&dir| dir.to_owned()).collect();
+    let mut all: Vec<String> = trucks.iter().map(|truck| format!("def/vehicle/truck/{truck}/interior")).collect();
+    all.extend(displays.iter().filter(|dir| !trucks.iter().any(|truck| dir.contains(&format!("/{truck}/")))).cloned());
+    let others = named(&all, false);
+    named(&displays, true).difference(&others).cloned().collect()
+}
+
+/// The shape of the display TruckPlay's instrument cluster is on in the mod built at `built` (TruckPlay's `.scs`); `None`: on
+/// none.
+pub fn cluster_shape(built: &Path) -> Option<f32> {
+    let ours = GameFiles::new(vec![Mount::Archive(Archive::open(built).ok()?)]);
+    String::from_utf8(ours.read(SHAPE).ok()??).ok()?.trim().parse().ok().filter(|shape: &f32| shape.is_finite())
 }
 
 /// The dashboard scripts (game paths, no leading slash) `trucks`' interiors in `files` name, their includes
@@ -135,12 +224,13 @@ fn dashboards(files: &GameFiles, trucks: &BTreeSet<&str>) -> BTreeSet<String> {
     paths
 }
 
-/// Whether the mod built at `built` (WestPlay's `.scs`) has the marks as `marks`: the same scripts, the same.
+/// Whether the mod built at `built` (TruckPlay's `.scs`) has the marks as `marks`: the same scripts, the same.
 pub fn current(marks: &Marks, built: &Path) -> bool {
     let Ok(archive) = Archive::open(built) else { return false };
     let ours = GameFiles::new(vec![Mount::Archive(archive)]);
     let read = |path: &str| ours.read(path).ok().flatten();
     read(LIST).as_deref() == Some(marks.list().as_bytes())
+        && read(SHAPE).as_deref() == Some(marks.shape_text().as_bytes())
         && marks.scripts.iter().all(|(path, bytes)| read(path).as_ref() == Some(bytes))
 }
 
@@ -153,7 +243,7 @@ mod tests {
 
     impl Files {
         fn new(name: &str, files: &[(&str, &str)]) -> Self {
-            let root = std::env::temp_dir().join(format!("westplay-cab-mark-{name}-{}", std::process::id()));
+            let root = std::env::temp_dir().join(format!("truckplay-cab-mark-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             for (path, text) in files {
                 let path = root.join(path);
@@ -186,6 +276,46 @@ mod tests {
     const INTERIOR: &str = "SiiNunit\n{\naccessory_interior_data: day.x.interior\n{\n@include \"dash.sui\"\n}\n}\n";
 
     #[test]
+    fn the_cluster_goes_on_the_smart_dash_alone() {
+        let names = |script: &str| format!("SiiNunit\n{{\naccessory_interior_data: a.x.interior\n{{\n dashboard_path: \"/ui/dashboard/{script}.sii\"\n}}\n}}\n");
+        let game = Files::new(
+            "game-cluster",
+            &[
+                ("def/vehicle/truck/scania.s_2016/interior/day.sii", &names("scania")),
+                ("def/vehicle/truck/scania.s_2016/interior/day_smartdash.sii", &names("scania_2025")),
+                ("def/vehicle/truck/scania.r_2016/interior/day_smartdash_advanced.sii", &names("scania_2025")),
+                ("ui/dashboard/scania.sii", DASHBOARD),
+                ("ui/dashboard/scania_2025.sii", DASHBOARD),
+            ],
+        );
+        let trucks = BTreeSet::from(["scania.s_2016", "scania.r_2016"]);
+        let found = marks(&game.mounted(), &[], &[], &trucks, &[]);
+        assert_eq!((found.scripts.len(), found.no_cluster.as_deref()), (2, None));
+        // The window's 1152 by 864.
+        assert!((found.cluster.unwrap() - 4.0 / 3.0).abs() < 1e-3);
+        let text = |path: &str| {
+            let (_, bytes) = found.scripts.iter().find(|(script, _)| script == path).unwrap();
+            String::from_utf8(bytes.clone()).unwrap()
+        };
+        assert!(!text("ui/dashboard/scania.sii").contains("truckplay/cluster"));
+        let display = text("ui/dashboard/scania_2025.sii");
+        assert!(display.contains("<img src=/material/ui/truckplay/cluster.mat") && display.contains("truckplay/cab_mark"));
+        // Its picture, the cab's mark, the cluster and the blind spots.
+        assert!(display.contains(" my_children: 5\n"), "{display}");
+        assert!(display.contains(" id: 1660\n") && display.contains(" id: 1670\n"), "{display}");
+        // One script for both kinds of dashboard: left alone, the needles of the other aren't covered.
+        let shared = Files::new(
+            "game-cluster-shared",
+            &[
+                ("def/vehicle/truck/scania.s_2016/interior/day.sii", &names("scania")),
+                ("def/vehicle/truck/scania.s_2016/interior/day_smartdash.sii", &names("scania")),
+                ("ui/dashboard/scania.sii", DASHBOARD),
+            ],
+        );
+        assert_eq!(marks(&shared.mounted(), &[], &[], &trucks, &[]).cluster, None);
+    }
+
+    #[test]
     fn marks_each_dashboard_the_trucks_interiors_name_through_their_includes() {
         let game = Files::new(
             "game",
@@ -199,17 +329,17 @@ mod tests {
                 ("ui/dashboard/bus.sii", DASHBOARD),
             ],
         );
-        let found = marks(&game.mounted(), &[], &BTreeSet::from(["scania.r"]), &[]);
+        let found = marks(&game.mounted(), &[], &[], &BTreeSet::from(["scania.r"]), &[]);
         assert_eq!(found.left, []);
         let [(path, text)] = &found.scripts[..] else { panic!("{found:?}") };
         assert_eq!(path, "ui/dashboard/scania.sii");
         let text = String::from_utf8(text.clone()).unwrap();
         assert!(
             text.contains(
-                "my_children: 2\n my_children[0]: _nameless._.bckg\n my_children[1]: _nameless.westplay.cab\n"
+                "my_children: 2\n my_children[0]: _nameless._.bckg\n my_children[1]: _nameless.truckplay.cab\n"
             )
         );
-        assert!(text.contains("<img src=/material/ui/westplay/cab_mark.mat xscale=stretch yscale=stretch>"));
+        assert!(text.contains("<img src=/material/ui/truckplay/cab_mark.mat xscale=stretch yscale=stretch>"));
     }
 
     #[test]
@@ -222,23 +352,23 @@ mod tests {
                 ("ui/dashboard/scania.sii", DASHBOARD),
             ],
         );
-        let found = marks(&game.mounted(), &[], &BTreeSet::from(["scania.r"]), &[]);
+        let found = marks(&game.mounted(), &[], &[], &BTreeSet::from(["scania.r"]), &[]);
         let (bytes, built) = crate::game_mod::build(&game.mounted(), &[], &found).unwrap();
         assert_eq!(built.cab_marks, 1);
-        let at = game.0.join("westplay.scs");
+        let at = game.0.join("truckplay.scs");
         std::fs::write(&at, bytes).unwrap();
         let archive = Archive::open(&at).unwrap();
         let read = |path: &str| archive.read(path).unwrap();
         assert_eq!(read(LIST), Some(b"ui/dashboard/scania.sii\n".to_vec()));
         assert_eq!(read("ui/dashboard/scania.sii"), Some(found.scripts[0].1.clone()));
         // The mark's texture: fully transparent, at its size.
-        let dds = read("material/ui/westplay/cab_mark.dds").unwrap();
-        assert_eq!(dds.len(), 148 + westplay_shared::CAB_MARK_WIDTH as usize * 4);
+        let dds = read("material/ui/truckplay/cab_mark.dds").unwrap();
+        assert_eq!(dds.len(), 148 + truckplay_shared::CAB_MARK_WIDTH as usize * 4);
         assert!(dds[148..].iter().all(|&byte| byte == 0));
         drop(archive);
         assert!(current(&found, &at));
         // A script changed (a mod updated), or one more or fewer: not current.
-        let mut changed = Marks { scripts: found.scripts.clone(), left: Vec::new() };
+        let mut changed = Marks { scripts: found.scripts.clone(), ..Marks::default() };
         changed.scripts[0].1.push(b'\n');
         assert!(!current(&changed, &at));
         assert!(!current(&Marks::default(), &at));
@@ -256,18 +386,18 @@ mod tests {
         );
         let trucks = BTreeSet::from(["pgr"]);
         // The truck's mod naming the game's script: marked.
-        let found = marks(&game.mounted(), &[truck.with_path()], &trucks, &[]);
+        let found = marks(&game.mounted(), &[truck.with_path()], &[], &trucks, &[]);
         assert_eq!(found.scripts.len(), 1);
         // A dashboard mod changing it: left as it is.
         let other = DASHBOARD.replace("white.mat", "black.mat");
         let dashboard_mod = Files::new("dashboard", &[("ui/dashboard/scania.sii", &other)]);
         let mods = [truck.with_path(), dashboard_mod.with_path()];
-        let found = marks(&game.mounted(), &mods, &trucks, &[]);
+        let found = marks(&game.mounted(), &mods, &[], &trucks, &[]);
         assert_eq!(found.scripts, []);
         assert_eq!(found.left, [("ui/dashboard/scania.sii".to_owned(), "a mod brings another copy".to_owned())]);
     }
 
-    /// A mod truck's own dashboard script (a Škoda car mod's `skoda.sii`, 2026-11-16): never copied into WestPlay's
+    /// A mod truck's own dashboard script (a Škoda car mod's `skoda.sii`, 2026-11-16): never copied into TruckPlay's
     /// mod, which TruckersMP mounts over its own Škoda Superb's script at that path.
     #[test]
     fn never_marks_a_script_only_a_mod_has() {
@@ -283,7 +413,7 @@ mod tests {
         let mods = [car.with_path()];
         let active = vec![mods[0].0.clone()];
         for profiles in [vec![], vec![active]] {
-            let found = marks(&game.mounted(), &mods, &BTreeSet::from(["skoda.superb"]), &profiles);
+            let found = marks(&game.mounted(), &mods, &[], &BTreeSet::from(["skoda.superb"]), &profiles);
             assert_eq!(found.scripts, []);
             assert_eq!(
                 found.left,
@@ -293,7 +423,7 @@ mod tests {
     }
 
     /// The copies the profiles load decide: a dashboard mod no profile has active doesn't keep the mark out of the
-    /// game's script; one a profile has active keeps it out (its copy is a mod's, never WestPlay's to copy).
+    /// game's script; one a profile has active keeps it out (its copy is a mod's, never TruckPlay's to copy).
     #[test]
     fn marks_the_games_copy_only_where_the_profiles_load_it() {
         let game = Files::new("game-profiles", &[("ui/dashboard/scania.sii", DASHBOARD)]);
@@ -311,15 +441,34 @@ mod tests {
         let (truck_files, dashboard_files) = (mods[0].0.clone(), mods[1].0.clone());
         let marked = |found: &Marks| String::from_utf8(found.scripts[0].1.clone()).unwrap();
         // Installed, active in no profile: the game's copy, marked.
-        let found = marks(&game.mounted(), &mods, &trucks, &[vec![truck_files.clone()], vec![]]);
+        let found = marks(&game.mounted(), &mods, &[], &trucks, &[vec![truck_files.clone()], vec![]]);
         assert_eq!(found.left, []);
-        assert!(marked(&found).contains("white.mat") && marked(&found).contains("westplay.cab"));
+        assert!(marked(&found).contains("white.mat") && marked(&found).contains("truckplay.cab"));
         // Active over the game's, in every profile or in one: a mod's copy loaded, left as it is.
         let both = vec![truck_files.clone(), dashboard_files.clone()];
         for profiles in [vec![both.clone(), vec![dashboard_files.clone()]], vec![both, vec![truck_files]]] {
-            let found = marks(&game.mounted(), &mods, &trucks, &profiles);
+            let found = marks(&game.mounted(), &mods, &[], &trucks, &profiles);
             assert_eq!(found.scripts, []);
             assert_eq!(found.left, [("ui/dashboard/scania.sii".to_owned(), "a profile loads a mod's copy".to_owned())]);
         }
+    }
+
+    /// A dashboard mod that can't be opened keeps its dashboard: the game's script isn't put over what it may bring.
+    #[test]
+    fn a_mod_that_cant_be_opened_keeps_the_dashboards_it_may_bring() {
+        let game = Files::new("closed-game", &[
+            ("def/vehicle/truck/scania.s/interior/a.sii", "SiiNunit\n{\naccessory_interior_data : a.scania.s.interior {\n dashboard_path: \"/ui/dashboard/s.sii\"\n}\n}\n"),
+            ("ui/dashboard/s.sii", DASHBOARD),
+        ]);
+        let other = Files::new("closed-other", &[("ui/dashboard/s.sii", DASHBOARD)]);
+        let trucks = BTreeSet::from(["scania.s"]);
+        let closed = PathBuf::from("locked.scs");
+        let of = |active: Vec<PathBuf>| {
+            marks(&game.mounted(), &[other.with_path()], std::slice::from_ref(&closed), &trucks, &[active])
+        };
+        assert_eq!(of(vec![closed.clone()]).scripts, []);
+        assert_eq!(of(vec![]).scripts.len(), 1);
+        // Under a mod whose copy is the one loaded: it isn't.
+        assert_eq!(of(vec![closed.clone(), other.0.clone()]).scripts.len(), 1);
     }
 }

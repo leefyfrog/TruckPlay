@@ -1,0 +1,537 @@
+/* Truck (TruckApp.tsx): cards of figures and lists, in the cab's own colours (shell/apple.css). Scoped under .shell: the
+   shell's button reset outranks single-class rules. Nothing moves: it costs a weak PC nothing to leave open. */
+
+.shell .truck-app {
+  --key: var(--apple-blue, #0a84ff);
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--panel-radius);
+  background: var(--apple-background);
+  color: var(--apple-label);
+  overflow: hidden;
+}
+
+.shell .truck-bar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  padding: 26px 32px 16px;
+}
+
+.shell .truck-bar h1 {
+  margin: 0;
+  font-size: calc(40px * var(--text-scale, 1));
+  line-height: 1.15;
+  font-weight: 700;
+}
+
+.shell .truck-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.shell .truck-tabs button {
+  height: 50px;
+  padding: 0 18px;
+  border-radius: 999px;
+  background: var(--apple-card);
+  color: var(--apple-label);
+  font-size: calc(18px * var(--text-scale, 1));
+  font-weight: 600;
+}
+
+.shell .truck-tabs button[aria-pressed='true'] {
+  background: var(--key);
+  color: #fff;
+}
+
+.shell .truck-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding: 4px 32px 40px;
+}
+
+.shell .truck-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(calc(190px * var(--text-scale, 1)), 1fr));
+  gap: 14px;
+}
+
+.shell .truck-card {
+  padding: 16px 20px;
+  border-radius: 22px;
+  background: var(--apple-card);
+  min-width: 0;
+}
+
+.shell .truck-card h2,
+.shell .truck-app h3 {
+  margin: 0;
+  font-size: calc(16px * var(--text-scale, 1));
+  font-weight: 600;
+  color: var(--apple-label-secondary);
+}
+
+.shell .truck-app h3 {
+  margin: 26px 0 10px;
+}
+
+.shell .truck-value {
+  margin-top: 4px;
+  font-size: calc(28px * var(--text-scale, 1));
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.shell .truck-note {
+  font-size: calc(15px * var(--text-scale, 1));
+  color: var(--apple-label-secondary);
+}
+
+.shell .truck-meter {
+  height: 8px;
+  margin-top: 10px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--apple-fill-tertiary);
+}
+
+.shell .truck-meter i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #30d158;
+}
+
+.shell [data-tone='warn'] .truck-meter i {
+  background: #ff9f0a;
+}
+
+.shell [data-tone='bad'] .truck-meter i {
+  background: #ff453a;
+}
+
+.shell .truck-card[data-tone='warn'] .truck-value {
+  color: #ff9f0a;
+}
+
+.shell .truck-card[data-tone='bad'] .truck-value {
+  color: #ff453a;
+}
+
+.shell .truck-damage,
+.shell .truck-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px 20px;
+  border-radius: 22px;
+  background: var(--apple-card);
+}
+
+.shell .truck-cards + .truck-list {
+  margin-top: 18px;
+}
+
+.shell .truck-damage li {
+  display: grid;
+  grid-template-columns: 8em 1fr 3.2em;
+  align-items: center;
+  gap: 16px;
+  padding: 11px 0;
+  font-size: calc(18px * var(--text-scale, 1));
+}
+
+.shell .truck-damage .truck-meter {
+  margin: 0;
+}
+
+.shell .truck-damage b {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.shell .truck-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 14px 0;
+}
+
+.shell .truck-list li + li,
+.shell .truck-damage li + li {
+  border-top: 1px solid var(--apple-separator);
+}
+
+.shell .truck-list b,
+.shell .truck-list small {
+  display: block;
+}
+
+.shell .truck-list b,
+.shell .truck-list strong {
+  font-size: calc(20px * var(--text-scale, 1));
+  font-weight: 600;
+}
+
+.shell .truck-list small {
+  margin-top: 2px;
+  font-size: calc(15px * var(--text-scale, 1));
+  color: var(--apple-label-secondary);
+}
+
+.shell .truck-action {
+  margin-top: 18px;
+  height: 56px;
+  padding: 0 26px;
+  border-radius: 999px;
+  background: var(--apple-card);
+  color: var(--key);
+  font-size: calc(18px * var(--text-scale, 1));
+  font-weight: 600;
+}
+
+.shell .truck-switch {
+  flex: none;
+  width: 68px;
+  height: 40px;
+  padding: 4px;
+  border-radius: 20px;
+  background: var(--apple-fill-tertiary);
+}
+
+.shell .truck-switch i {
+  display: block;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: #fff;
+  transition: translate 180ms var(--motion-ease);
+}
+
+.shell .truck-switch[aria-checked='true'] {
+  background: #30d158;
+}
+
+.shell .truck-switch[aria-checked='true'] i {
+  translate: 28px 0;
+}
+
+.shell .truck-empty {
+  height: 100%;
+  display: grid;
+  place-content: center;
+  text-align: center;
+}
+
+.shell .truck-empty h2 {
+  margin: 0;
+  font-size: calc(28px * var(--text-scale, 1));
+}
+
+.shell .truck-empty p {
+  margin: 6px 0 0;
+  font-size: calc(19px * var(--text-scale, 1));
+  color: var(--apple-label-secondary);
+}
+
+.shell .truck-card[data-tone='good'] .truck-value {
+  color: #30d158;
+}
+
+/* A light look's green and orange, darker, to read on white. */
+.appearance-light .truck-card[data-tone='good'] .truck-value {
+  color: #1c8a3c;
+}
+
+.appearance-light .truck-card[data-tone='warn'] .truck-value {
+  color: #b25f00;
+}
+
+.appearance-light .truck-card[data-tone='bad'] .truck-value {
+  color: #d70015;
+}
+
+.shell .truck-app h3:first-child {
+  margin-top: 0;
+}
+
+.shell .truck-list + h3,
+.shell .truck-action + h3,
+.shell .truck-choice + h3 {
+  margin-top: 26px;
+}
+
+/* Drive: the dial, and beside it the lamps over the cards. */
+.shell .truck-drive {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 20px 36px;
+}
+
+.shell .truck-dial {
+  position: relative;
+  flex: 0 1 400px;
+  min-width: 280px;
+  aspect-ratio: 1;
+  margin: 0 auto;
+}
+
+.shell .truck-dial svg {
+  width: 100%;
+  height: 100%;
+}
+
+.truck-dial-back {
+  stroke: var(--apple-fill-tertiary);
+}
+
+.truck-dial-now {
+  stroke: var(--key);
+}
+
+.truck-dial-limit {
+  stroke: #ff453a;
+  stroke-width: 7;
+  stroke-linecap: round;
+}
+
+.truck-dial[data-fast] .truck-dial-now {
+  stroke: #ff453a;
+}
+
+.shell .truck-dial-words {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.shell .truck-dial-words strong {
+  font-size: 112px;
+  line-height: 1;
+  font-weight: 700;
+}
+
+.shell .truck-dial-words span {
+  font-size: 24px;
+  color: var(--apple-label-secondary);
+}
+
+.shell .truck-dial-words b {
+  margin-top: 14px;
+  font-size: 40px;
+  font-weight: 700;
+}
+
+.shell .truck-drive-side {
+  flex: 1 1 380px;
+  min-width: 0;
+}
+
+.shell .truck-drive-side .truck-cards {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.shell .truck-lamps {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 18px;
+  padding: 14px 22px;
+  border-radius: 22px;
+  background: var(--apple-card);
+}
+
+.shell .truck-lamp {
+  width: 44px;
+  height: 44px;
+  color: var(--apple-fill-tertiary);
+}
+
+.shell .truck-job {
+  margin-bottom: 14px;
+}
+
+.shell .truck-earnings {
+  margin-top: 18px;
+}
+
+.shell .truck-earnings + .truck-list {
+  margin-top: 18px;
+}
+
+.shell .truck-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  height: 120px;
+  margin: 14px 0 8px;
+}
+
+.shell .truck-bars i {
+  flex: 1;
+  max-width: 56px;
+  border-radius: 6px 6px 2px 2px;
+  background: var(--key);
+}
+
+.shell .truck-badges {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(calc(270px * var(--text-scale, 1)), 1fr));
+  gap: 12px;
+}
+
+.shell .truck-badges li {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 18px;
+  border-radius: 20px;
+  background: var(--apple-card);
+  color: var(--apple-label-secondary);
+}
+
+.shell .truck-badges li > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.shell .truck-badges svg {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  opacity: 0.45;
+}
+
+.shell .truck-badges b,
+.shell .truck-badges small {
+  display: block;
+}
+
+.shell .truck-badges b {
+  font-size: calc(19px * var(--text-scale, 1));
+}
+
+.shell .truck-badges small {
+  font-size: calc(15px * var(--text-scale, 1));
+}
+
+.shell .truck-badges li[data-done] b {
+  color: var(--apple-label);
+}
+
+.shell .truck-badges li[data-done] svg {
+  color: #ffb300;
+  opacity: 1;
+}
+
+.shell .truck-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.shell .truck-choice button {
+  min-width: 72px;
+  height: 56px;
+  padding: 0 22px;
+  border-radius: 18px;
+  background: var(--apple-card);
+  color: var(--apple-label);
+  font-size: calc(18px * var(--text-scale, 1));
+  font-weight: 600;
+}
+
+.shell .truck-choice button[aria-pressed='true'] {
+  background: var(--key);
+  color: #fff;
+}
+
+/* The 7" screens: the title small, the tabs in one row that slides, so the page has the room. */
+@container carplay (max-height: 520px) {
+  .shell .truck-bar {
+    flex-wrap: nowrap;
+    gap: 16px;
+    padding: 16px 0 12px 24px;
+  }
+
+  .shell .truck-bar h1 {
+    font-size: 26px;
+  }
+
+  .shell .truck-tabs {
+    flex-wrap: nowrap;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-right: 24px;
+  }
+
+  .shell .truck-tabs button {
+    flex: none;
+    height: 44px;
+    padding: 0 15px;
+  }
+
+  .shell .truck-scroll {
+    padding: 4px 24px 28px;
+  }
+
+  .shell .truck-dial {
+    flex-basis: 250px;
+    min-width: 230px;
+  }
+
+  .shell .truck-dial-words strong {
+    font-size: 72px;
+  }
+
+  .shell .truck-dial-words b {
+    margin-top: 4px;
+    font-size: 28px;
+  }
+
+  .shell .truck-drive {
+    flex-wrap: nowrap;
+    gap: 18px;
+  }
+
+  .shell .truck-drive-side {
+    flex-basis: 0;
+  }
+
+  .shell .truck-drive-side .truck-card {
+    padding: 10px 14px;
+  }
+
+  .shell .truck-lamps {
+    margin-bottom: 12px;
+    padding: 8px 12px;
+  }
+
+  .shell .truck-lamp {
+    width: 30px;
+    height: 30px;
+  }
+
+  .shell .truck-drive-side .truck-value {
+    font-size: 22px;
+  }
+
+  .shell .truck-drive-side .truck-cards {
+    gap: 10px;
+  }
+}

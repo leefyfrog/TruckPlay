@@ -1,9 +1,9 @@
 import { type MusicPlayer, pauseMusicWithGame } from '../musicWithGame'
-import { pauseNow, playingNow, resumeNow, setVolume, skip, useYouTubeMusic, youtubeMusic } from './youtubeMusic'
+import { PLAYER, pauseNow, playingNow, resumeNow, setVolume, skip, useYouTubeMusic, youtubeMusic } from './youtubeMusic'
 
 /** YouTube Music as one of the cab's players (musicWithGame.ts, oneAtATime.ts). */
 export const youtubeMusicPlayer: MusicPlayer = {
-  name: 'youtube music',
+  name: PLAYER,
   playingHere: playingNow,
   pauseHere: pauseNow,
   resumeHere: resumeNow,

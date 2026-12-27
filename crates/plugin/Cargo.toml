@@ -1,18 +1,19 @@
 [package]
-name = "westplay-plugin"
-description = "WestPlay SCS SDK plugin: takes over in-cabin screens in ETS2/ATS"
+name = "truckplay-plugin"
+description = "TruckPlay SCS SDK plugin: takes over in-cabin screens in ETS2/ATS"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [lib]
-name = "westplay"
+name = "truckplay"
 crate-type = ["cdylib"]
 
 [dependencies]
+memchr = "2"
 minhook = "0.9"
-westplay-shared = { path = "../shared" }
+truckplay-shared = { path = "../shared" }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Com", "Win32_Devices_HumanInterfaceDevice", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Memory"] }
 
 

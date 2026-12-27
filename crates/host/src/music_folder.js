@@ -1,4 +1,4 @@
-// WestPlay: Player's own player (music_folder.rs), in a WebView of its own hidden under the cabin page: the
+// TruckPlay: Player's own player (music_folder.rs), in a WebView of its own hidden under the cabin page: the
 // songs of the game's music folder (served at https://westplay.music/), played by one audio element, its sound
 // through the truck's own speakers (cab_sound.js, loaded first). The cab's Player app says what to play; this
 // says what plays.
@@ -127,9 +127,16 @@
     } else skip(1, true)
   })
   // A song that can't be played (gone from the folder, or a kind the browser can't play): the next.
+  // None of them can: it stops, not round and round.
+  let failed = 0
+  audio.addEventListener('playing', () => {
+    failed = 0
+  })
   audio.addEventListener('error', () => {
-    if (current() && queue.length > 1) skip(1, true)
-    else tell()
+    if (current() && ++failed < queue.length) return skip(1, true)
+    failed = 0
+    audio.pause()
+    tell()
   })
   for (const name of ['play', 'pause', 'playing', 'waiting', 'loadedmetadata', 'durationchange', 'seeked', 'volumechange']) {
     audio.addEventListener(name, tell)
@@ -137,7 +144,7 @@
 
   // The truck's own speakers (cab_sound.js): this page's audio element, told the speakers, the head, the
   // camera and the tone by the host.
-  const cab = window.westplayCabSound?.(() => audio, post)
+  const cab = window.truckplayCabSound?.(() => audio, post)
   if (cab) setInterval(() => cab.tick(), 250)
   const CAB = {
     speakers: (data) => cab?.speakers(data.speakers),

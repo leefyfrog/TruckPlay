@@ -113,7 +113,7 @@ export function SongRow({ item, number }: { item: YouTubeMusicItem; number?: str
   const playing = usePlaying(item.video)
   const song = item.kind === 'song' || item.kind === 'video' || item.kind === 'episode'
   return (
-    <div role="button" tabIndex={0} className={playing ? 'ytm-row now' : 'ytm-row'} onClick={() => openItem(item)}>
+    <div role="button" tabIndex={0} className={playing ? `ytm-row now ${playing}` : 'ytm-row'} onClick={() => openItem(item)}>
       {number !== undefined ? (
         <span className="ytm-row-number">{playing ? <EqualizerGlyph size={22} /> : number}</span>
       ) : (

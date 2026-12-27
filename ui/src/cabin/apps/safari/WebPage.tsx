@@ -6,7 +6,7 @@ import { useCabin } from '../../state/store'
 import { useText } from '../../state/text'
 import { followArea } from '../youtube/youtube'
 import { rectInArea, usePageHole } from './hole'
-import { pictureOf, send, useSafari, zoomOf } from './safari'
+import { usePageEngine } from './engine'
 
 /** How long the CarPlay area takes at most to grow back from the truck's screen, ms (its spring). */
 const GROW_MS = 900
@@ -25,19 +25,17 @@ const ENTER_MS = 420
 /** How far inside the page the cab is cut open, px: its panel overlapping the page's edge. */
 const EDGE_OVERLAP = 1
 
-/** The page's zoom on top of the cab's scale: a web page's text as large as the cab's own (a page's body text
- * is 16 px, the cab's 21). */
-const PAGE_ZOOM = 1.3
-
 /**
  * Where tab `tab`'s page shows: the host places the page under the cab at this element, and the CarPlay area is cut
  * open over it (Shell.tsx), the cab's covers over it left (hole.ts): the keyboard rises over it, as over everything
  * (owner 2026-11-08), the page scrolling the field typed into into sight (safari.js). The page isn't part of
  * the cab, so it can't move with it: while Safari's window grows or shrinks, or its screen comes or goes, the
- * tab's picture stands in, and the page takes over where it stops. Outside WestPlay (a plain browser) the
+ * tab's picture stands in, and the page takes over where it stops. Outside TruckPlay (a plain browser) the
  * picture is all there is.
  */
 export function WebPage({ tab, url }: { tab: number; url: string }) {
+  const engine = usePageEngine()
+  const { send } = engine
   const frame = useRef<HTMLDivElement>(null)
   const handedOver = useCabin((state) => state.truckScreen)
   // The cab's appearance, the pages' too (owner 2026-11-08: every website follows the cab's light and dark).
@@ -49,8 +47,8 @@ export function WebPage({ tab, url }: { tab: number; url: string }) {
   const localeNow = useRef(locale)
   localeNow.current = locale
   const covers = usePageHole((state) => state.covers)
-  const zoom = useSafari((state) => zoomOf(state, url))
-  const picture = useSafari((state) => pictureOf(tab, state.pictures[tab]))
+  const zoom = engine.useZoom(url)
+  const picture = engine.use((state) => engine.pictureOf(tab, state.pictures[tab]))
   // The address to load the page from, if the host has let it go: read as it's placed, never a reason to place.
   const address = useRef(url)
   address.current = url
@@ -64,10 +62,10 @@ export function WebPage({ tab, url }: { tab: number; url: string }) {
   // The cab cut open over the page only once both: its own area has come in (it animates in as a tab opens or is
   // picked), and the page has drawn something (a new WebView draws nothing at all till then, not even white: cut open
   // over it, the game's own screen showed through, owner 2026-11-08). Till then the cab's own page stands in.
-  const painted = useSafari((state) => !isInHost() || !!state.pages[tab]?.painted)
+  const painted = engine.use((state) => !isInHost() || !!state.pages[tab]?.painted)
   // The page's own ground, as the page says: the cab's pixel round the page (it's cut open a pixel inside the page's
   // edge) and what stands in for the page are in it, never white round a dark page (owner 2026-11-09).
-  const ground = useSafari((state) => state.pages[tab]?.ground)
+  const ground = engine.use((state) => state.pages[tab]?.ground)
   const [entered, setEntered] = useState(false)
   const ready = useRef(false)
   ready.current = painted && entered
@@ -123,7 +121,7 @@ export function WebPage({ tab, url }: { tab: number; url: string }) {
         tab,
         url: address.current,
         ...page,
-        zoom: Math.round(cabZoom * PAGE_ZOOM * pageZoom.current * 1000) / 1000,
+        zoom: Math.round(cabZoom * pageZoom.current * 1000) / 1000,
         covers: Object.values(usePageHole.getState().covers).map(toFrame),
         dark: darkNow.current,
         radius: Math.round(hole.radius * scale * 100) / 100,

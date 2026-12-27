@@ -1,21 +1,32 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import { call } from '../bridge'
 import { useKeyName } from '../keys'
-import { Group, KeyChooser, Note, Panel, Row, Slider, Switch } from '../room/parts'
+import { Group, KeyChooser, Note, Panel, Row, Slider, Switch, Tick } from '../room/parts'
 import { n, useWords } from '../room/room'
 import { GLOW, openAndClose, useScreenAt, useTour } from '../room/screen'
-import { type Binding, DEFAULT_KEY, KEYBIND_IDS, type KeybindId, SENSITIVITY, type Settings } from '../useSettings'
+import {
+  type Binding,
+  DEFAULT_KEY,
+  KEYBIND_IDS,
+  type KeybindId,
+  keybindOf,
+  SENSITIVITY,
+  type Settings,
+} from '../useSettings'
 import { KeyButton } from './KeyButton'
 import type { PageProps } from './page'
 
 /**
  * How the player uses the truck's screen: the key they hold (the onboarding's keycaps), how fast the pointer
- * goes, and whether the truck's own strip stays beside WestPlay; and every keybind (owner 2026-10-21): the
+ * goes, and whether the truck's own strip stays beside TruckPlay; and every keybind (owner 2026-10-21): the
  * screen's key, any key, held or pressed once, and the music's volume and play/pause. On the room's screen
  * the pointer uses it, opening an app and coming back Home, again and again.
  */
 export function Controls({ settings: state, cw }: PageProps) {
   const w = cw.controls
   const { settings, update, error } = state
+  // The keybind that has the keycap last pressed: that key can't be the screen's.
+  const [taken, setTaken] = useState<KeybindId | null>(null)
   useScreenAt('home', GLOW.home, null)
   useTour([...openAndClose('music', GLOW.music), ...openAndClose('maps', GLOW.maps)])
   return (
@@ -27,8 +38,14 @@ export function Controls({ settings: state, cw }: PageProps) {
         value={settings?.interaction.key ?? DEFAULT_KEY}
         disabled={!settings}
         place={4}
-        choose={(key) => settings && update({ ...settings, interaction: { ...settings.interaction, key } })}
+        choose={(key) => {
+          if (!settings) return
+          const keybind = keybindOf(settings, key)
+          setTaken(keybind)
+          if (!keybind) update({ ...settings, interaction: { ...settings.interaction, key } })
+        }}
       />
+      {taken && <Note tone="bad">{w.inUse.replaceAll('{action}', keybindNames(w)[taken])}</Note>}
       {settings && (
         <Group title={w.pointer} place={5}>
           <SpeedRow
@@ -52,9 +69,74 @@ export function Controls({ settings: state, cw }: PageProps) {
           />
         </Group>
       )}
+      {settings && (
+        <Group title="Volume step" place={6}>
+          {[1, 2, 5, 10].map((step) => (
+            <Row
+              key={step}
+              title={`${step}%`}
+              accessory={settings.options.volumeStep === step ? <Tick key={step} /> : undefined}
+              onClick={() => void update({ ...settings, options: { ...settings.options, volumeStep: step } })}
+            />
+          ))}
+        </Group>
+      )}
+      {settings && <Assistant settings={settings} update={update} />}
       {settings && <Keybinds settings={settings} update={update} w={w} />}
       {error && <Note tone="bad">{error}</Note>}
     </Panel>
+  )
+}
+
+/** The voice assistant: which microphone it hears, and whether it answers aloud. Its key is with the others below. */
+function Assistant({ settings, update }: { settings: Settings; update(settings: Settings): void }) {
+  const [microphones, setMicrophones] = useState<{ id: string; name: string }[]>([])
+  useEffect(() => {
+    let active = true
+    call<{ id: string; name: string }[]>('microphones')
+      .then((found) => active && setMicrophones(found))
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [])
+  const { options } = settings
+  // One chosen that's unplugged now: the assistant hears Windows' default until it's back.
+  const chosen = microphones.some(({ id }) => id === options.microphone) ? options.microphone : null
+  const choose = (microphone: string | null) => void update({ ...settings, options: { ...options, microphone } })
+  return (
+    <>
+      <Group title="Voice assistant" place={6}>
+        <Row
+          title="Windows' default microphone"
+          accessory={chosen === null ? <Tick key="default" /> : undefined}
+          onClick={() => choose(null)}
+        />
+        {microphones.map(({ id, name }) => (
+          <Row
+            key={id}
+            title={name}
+            accessory={chosen === id ? <Tick key={id} /> : undefined}
+            onClick={() => choose(id)}
+          />
+        ))}
+        <Row
+          title="Answer aloud"
+          detail="Off, answers only show on the truck's screen."
+          accessory={
+            <Switch
+              on={options.speak}
+              label="Answer aloud"
+              change={(speak) => void update({ ...settings, options: { ...options, speak } })}
+            />
+          }
+        />
+      </Group>
+      <Note tone="calm">
+        Press its key in the truck, then say "Add a gas station to my route", "What's my ETA" or "Open Spotify". It speaks
+        English, and only listens after you press the key.
+      </Note>
+    </>
   )
 }
 
@@ -77,13 +159,7 @@ function Keybinds({
   const [refused, setRefused] = useState<string | null>(null)
   const screenKey = settings.interaction.key
   const keyName = useKeyName(screenKey, words)
-  const names: Record<KeybindId, string> = {
-    volumeUp: w.volumeUp,
-    volumeDown: w.volumeDown,
-    playPause: w.playPause,
-    brightnessDown: w.brightnessDown,
-    brightnessUp: w.brightnessUp,
-  }
+  const names = keybindNames(w)
   const listen = useCallback(
     (which: KeybindId | 'screen') => (on: boolean) => {
       setListening(on ? which : null)
@@ -165,6 +241,19 @@ function Keybinds({
   )
 }
 
+/** What each keybind does, in the companion's words. */
+function keybindNames(w: PageProps['cw']['controls']): Record<KeybindId, string> {
+  return {
+    volumeUp: w.volumeUp,
+    volumeDown: w.volumeDown,
+    playPause: w.playPause,
+    brightnessDown: w.brightnessDown,
+    brightnessUp: w.brightnessUp,
+    assistant: 'Voice assistant',
+    clusterView: 'Next cluster view',
+  }
+}
+
 /** Two bindings pressed the same way: the same key, alone or with the screen's key both. */
 function sameKeys(a: Binding, b: Binding): boolean {
   return a.key === b.key && a.withInteractionKey === b.withInteractionKey
@@ -183,6 +272,7 @@ function SpeedRow({
   detail: string
   save(value: number): void
 }) {
+  const { locale } = useWords()
   const [dragging, setDragging] = useState(saved)
   const [lastSaved, setLastSaved] = useState(saved)
   if (saved !== lastSaved) {
@@ -195,7 +285,7 @@ function SpeedRow({
         <b>{label}</b>
         <span>{detail}</span>
       </span>
-      <span className="ob-row-value">{`${dragging.toFixed(1)}×`}</span>
+      <span className="ob-row-value">{`${new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(dragging)}×`}</span>
       <Slider
         value={dragging}
         min={SENSITIVITY.min}

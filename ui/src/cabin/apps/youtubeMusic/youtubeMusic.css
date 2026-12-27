@@ -231,6 +231,12 @@
   z-index: 1;
 }
 
+/* The account's menu hangs from the top bar over the page, which comes after it: the bar over the page while it's
+   open (else the page lies over the menu, and takes its clicks). */
+.shell .ytm-top-bar:has(.ytm-menu) {
+  z-index: 7;
+}
+
 /* --- The pages ----------------------------------------------------------------------------------------------- */
 
 .shell .ytm-body {
@@ -596,7 +602,7 @@
 }
 
 .shell .ytm-row-playing.playing .ytm-eq-bar,
-.shell .ytm-row.now .ytm-row-number .ytm-eq-bar {
+.shell .ytm-row.now.playing .ytm-row-number .ytm-eq-bar {
   animation: ytm-eq 0.9s ease-in-out infinite alternate;
 }
 

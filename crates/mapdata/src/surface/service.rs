@@ -3,7 +3,7 @@
 //! sidewalks, and up to the roads round it: paving goes on under a road, into the lots beyond. The map shows it in a colour of
 //! its own, to tell the place from the land.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 
 use crate::sea;
 
@@ -59,13 +59,13 @@ pub fn reach_of(points: &[[f64; 2]]) -> [f64; 4] {
 /// `points` in groups that are one place.
 pub fn places(points: &[[f64; 2]]) -> Vec<Vec<[f64; 2]>> {
     let cell = |p: &[f64; 2]| ((p[0] / SAME_PLACE).floor() as i32, (p[1] / SAME_PLACE).floor() as i32);
-    let mut cells: HashMap<(i32, i32), Vec<[f64; 2]>> = HashMap::new();
+    let mut cells: HashMap<(i32, i32), Vec<[f64; 2]>> = HashMap::default();
     for p in points {
         cells.entry(cell(p)).or_default().push(*p);
     }
     let mut keys: Vec<(i32, i32)> = cells.keys().copied().collect();
     keys.sort_unstable();
-    let mut seen: HashSet<(i32, i32)> = HashSet::new();
+    let mut seen: HashSet<(i32, i32)> = HashSet::default();
     let mut out = Vec::new();
     for key in keys {
         if !seen.insert(key) {

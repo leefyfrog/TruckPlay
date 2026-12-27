@@ -1,6 +1,6 @@
-//! WestPlay's own route planner for the page (PLAN.md: Navigation plan, B): the routes to a place, offered
+//! TruckPlay's own route planner for the page (PLAN.md: Navigation plan, B): the routes to a place, offered
 //! before Go (Maps' Directions). Planned on a thread of its own from the shown map's road graph
-//! (westplay_mapdata::routing, `route-graph.bin` beside its tiles), read once per map; the page's request
+//! (truckplay_mapdata::routing, `route-graph.bin` beside its tiles), read once per map; the page's request
 //! `id` comes back with the routes. Each route's map nodes are kept, for handing the one picked to the
 //! game's GPS.
 
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use westplay_mapdata::routing::{self, Graph, Kind, Plan};
+use truckplay_mapdata::routing::{self, Graph, Kind, Plan};
 
 use crate::handover::Hold;
 
@@ -40,6 +40,8 @@ struct Ask {
     /// The other end of the lane past the place: the route goes to the end it comes to last.
     also: Option<u64>,
     stops: Option<Vec<u64>>,
+    /// The road nearest `x`, `z` is asked for, nothing else (Maps' Choose on map).
+    near: bool,
 }
 
 /// The routes planned for a request, each as its map nodes (in order) and for the page.
@@ -71,13 +73,26 @@ impl Planner {
             let mut loaded: Option<(PathBuf, Arc<Graph>)> = None;
             while let Ok(first) = asked.recv() {
                 // Only the newest of each kind: the page asks again as the player picks another place.
-                let (mut routes, mut stops) = (None, None);
+                let (mut routes, mut stops, mut near) = (None, None, None);
                 for ask in std::iter::once(first).chain(asked.try_iter()) {
-                    if ask.stops.is_some() { stops = Some(ask) } else { routes = Some(ask) }
+                    if ask.near {
+                        near = Some(ask)
+                    } else if ask.stops.is_some() {
+                        stops = Some(ask)
+                    } else {
+                        routes = Some(ask)
+                    }
                 }
-                for ask in routes.into_iter().chain(stops) {
+                for ask in routes.into_iter().chain(stops).chain(near) {
                     if loaded.as_ref().is_none_or(|(path, _)| *path != ask.graph) {
                         loaded = read(&ask.graph, ask.scale).map(|graph| (ask.graph.clone(), Arc::new(graph)));
+                    }
+                    if ask.near {
+                        let found = loaded.as_ref().and_then(|(_, graph)| nearest_road(graph, ask.x, ask.z));
+                        if detour_answer.send(near_message(ask.id, found)).is_err() {
+                            return;
+                        }
+                        continue;
                     }
                     let sent = match &ask.stops {
                         Some(stops) => {
@@ -113,12 +128,12 @@ impl Planner {
     /// `to` (or `also`, if a route comes to that last), on the map in `maps`/`folder`.
     pub fn ask(&self, id: u32, maps: &Path, folder: &str, (x, z, heading): (f32, f32, f32), to: u64, also: Option<u64>) {
         let Some((graph, scale)) = graph_of(&maps.join(folder)) else {
-            crate::log!("routes: the map {folder} has no road graph (built before WestPlay had one)");
+            crate::log!("routes: the map {folder} has no road graph (built before TruckPlay had one)");
             return;
         };
         let turn = heading * std::f32::consts::TAU;
         let facing = [-turn.sin(), -turn.cos()];
-        let _ = self.asks.send(Ask { id, graph, scale, x, z, facing, to, also, stops: None });
+        let _ = self.asks.send(Ask { id, graph, scale, x, z, facing, to, also, stops: None, near: false });
     }
 
     /// Asks what stopping at each of `stops` (map nodes) on the way from the truck to `to` would add.
@@ -134,7 +149,13 @@ impl Planner {
         let Some((graph, scale)) = graph_of(&maps.join(folder)) else { return };
         let turn = heading * std::f32::consts::TAU;
         let facing = [-turn.sin(), -turn.cos()];
-        let _ = self.asks.send(Ask { id, graph, scale, x, z, facing, to, also: None, stops: Some(stops) });
+        let _ = self.asks.send(Ask { id, graph, scale, x, z, facing, to, also: None, stops: Some(stops), near: false });
+    }
+
+    /// Asks for the road nearest `x`, `z` on the map in `maps`/`folder`: `{"type":"near"}` comes with the detours.
+    pub fn ask_near(&self, id: u32, maps: &Path, folder: &str, (x, z): (f32, f32)) {
+        let Some((graph, scale)) = graph_of(&maps.join(folder)) else { return };
+        let _ = self.asks.send(Ask { id, graph, scale, x, z, facing: [0.0, -1.0], to: 0, also: None, stops: None, near: true });
     }
 
     /// Detours worked out since last asked, for the page.
@@ -153,6 +174,32 @@ impl Planner {
 
 /// The road graph beside the map in `folder` (the tiles its `map.json` names), and the map's scale between towns
 /// (its `scale`: `null`, not read, is ETS2's, as the cab takes it).
+/// The map node nearest `x`, `z` a truck can be sent to: on a road the player sees, where a waypoint may go
+/// ([`Graph::road_piece`]).
+fn nearest_road(graph: &Graph, x: f32, z: f32) -> Option<routing::Node> {
+    let away = |node: &routing::Node| (node.x - x).powi(2) + (node.z - z).powi(2);
+    // By distance first: asking each node its ways costs more, and there are hundreds of thousands.
+    let mut best: Option<(f32, usize)> = None;
+    for (at, node) in graph.nodes.iter().enumerate() {
+        let distance = away(node);
+        if best.is_none_or(|(least, _)| distance < least) && graph.road_piece(at as u32) {
+            best = Some((distance, at));
+        }
+    }
+    best.map(|(_, at)| graph.nodes[at])
+}
+
+/// `{"type":"near","id":4,"node":"478ef4c4cd160002","x":…,"z":…}` (`node` null: no road there).
+fn near_message(id: u32, node: Option<routing::Node>) -> String {
+    match node {
+        Some(node) => {
+            serde_json::json!({ "type": "near", "id": id, "node": format!("{:x}", node.uid), "x": node.x, "z": node.z })
+        }
+        None => serde_json::json!({ "type": "near", "id": id, "node": null, "x": 0, "z": 0 }),
+    }
+    .to_string()
+}
+
 fn graph_of(folder: &Path) -> Option<(PathBuf, f32)> {
     let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(folder.join("map.json")).ok()?).ok()?;
     let path = folder.join(manifest.get("tiles")?.as_str()?).join(routing::FILE);
@@ -188,7 +235,14 @@ fn plan(graph: &Graph, ask: &Ask) -> Planned {
     // From the likeliest start on: one cut off from the roads (a hidden road over the motorway, owner
     // 2026-10-22: no routes at all) reaches nothing, and the next is tried.
     let also = ask.also.and_then(|also| graph.node(also));
-    let offered = starts(graph, ask)
+    let starts = starts(graph, ask);
+    // The place is where the road the truck is on ends next: there already but for a few metres. From any other start the
+    // way to it drove off and came round; none's offered, and Go hands the place to the game's GPS.
+    if starts.first().is_some_and(|&first| first == to || Some(first) == also) {
+        crate::log!("routes: the place is just ahead: none planned");
+        return empty(ask.id);
+    }
+    let offered = starts
         .into_iter()
         .take(STARTS_TRIED)
         .map(|from| graph.routes(from, also.map_or(to, |also| graph.further_end(from, to, also)), ROUTES))
@@ -327,8 +381,35 @@ fn plan_name(plan: Plan) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use westplay_mapdata::routing::{Kind, Node, Way};
-    use westplay_mapdata::world::RoadClass;
+    use truckplay_mapdata::routing::{Kind, Node, Way};
+    use truckplay_mapdata::world::RoadClass;
+
+    #[test]
+    fn the_nearest_road_is_one_a_truck_can_be_sent_to() {
+        // Two roads: one hidden (nodes 0 to 2) nearer the point, one seen (3 to 5).
+        let nodes = (0..6)
+            .map(|n| Node { uid: 0xa0 + n, x: (n % 3) as f32 * 100.0, z: if n < 3 { 0.0 } else { 80.0 } })
+            .collect();
+        let road = |from, to, invisible| Way {
+            from,
+            to,
+            item: from / 3,
+            length: 100.0,
+            class: RoadClass::Local,
+            kind: Kind::Road,
+            minutes: 0.0,
+            invisible,
+            private: false,
+        };
+        let both = |a, b, hidden| [road(a, b, hidden), road(b, a, hidden)];
+        let ways = [both(0, 1, true), both(1, 2, true), both(3, 4, false), both(4, 5, false)].concat();
+        let graph = Graph::new(nodes, ways);
+        let found = nearest_road(&graph, 110.0, 10.0);
+        assert_eq!(found.map(|node| node.uid), Some(0xa4));
+        assert_eq!(near_message(4, found), r#"{"id":4,"node":"a4","type":"near","x":100.0,"z":80.0}"#);
+        let empty = Graph::new(Vec::new(), Vec::new());
+        assert_eq!(near_message(5, nearest_road(&empty, 0.0, 0.0)), r#"{"id":5,"node":null,"type":"near","x":0,"z":0}"#);
+    }
 
     #[test]
     fn a_route_starts_ahead_of_the_truck_and_comes_as_its_nodes() {
@@ -358,6 +439,7 @@ mod tests {
             to: 102,
             also: None,
             stops: None,
+            near: false,
         };
         assert_eq!(starts(&graph, &ask).first(), Some(&1));
         let planned = plan(&graph, &ask);
@@ -365,6 +447,8 @@ mod tests {
         let message: serde_json::Value = serde_json::from_str(&planned.message).unwrap();
         assert_eq!(message["routes"][0]["plan"], "fastest");
         assert_eq!(message["routes"][0]["line"].as_array().unwrap().len(), 2);
+        // A place at the end of the road it's on: no route round by another start to come back to it.
+        assert!(plan(&graph, &Ask { to: 101, ..ask }).routes.is_empty());
     }
 
     #[test]
@@ -410,6 +494,7 @@ mod tests {
             to: 104,
             also: None,
             stops: None,
+            near: false,
         };
         assert_eq!(starts(&graph, &ask).first(), Some(&1));
         assert_eq!(plan(&graph, &ask).routes, vec![vec![101, 104]]);
@@ -438,32 +523,32 @@ mod tests {
     }
 
     /// Replays a Go on a player's map against the route their game planned (owner 2026-10-22: a border
-    /// crossing, and no routes at all on a toll plaza's approach). `WESTPLAY_GRAPH`: the map's
-    /// `route-graph.bin`; `WESTPLAY_ROUTES`: the game's routes as `examples/route_dump` wrote them;
-    /// `WESTPLAY_CASE`: `<route number> <truck x> <truck z> <destination uid hex>`, the truck heading along
+    /// crossing, and no routes at all on a toll plaza's approach). `TRUCKPLAY_GRAPH`: the map's
+    /// `route-graph.bin`; `TRUCKPLAY_ROUTES`: the game's routes as `examples/route_dump` wrote them;
+    /// `TRUCKPLAY_CASE`: `<route number> <truck x> <truck z> <destination uid hex>`, the truck heading along
     /// the game's route from it.
     #[test]
     #[ignore = "reads a player's map and recorded routes"]
     fn replays_a_go_on_a_players_map() {
         let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name}"));
         // The map's scale: its map.json's, beside the graph's folder.
-        let path = PathBuf::from(var("WESTPLAY_GRAPH"));
+        let path = PathBuf::from(var("TRUCKPLAY_GRAPH"));
         let manifest = path.parent().and_then(Path::parent).and_then(graph_of);
         let scale = manifest.map_or(routing::DEFAULT_SCALE, |(_, scale)| scale);
         let graph = read(&path, scale).expect("the graph");
-        let case = var("WESTPLAY_CASE");
+        let case = var("TRUCKPLAY_CASE");
         let words: Vec<&str> = case.split_whitespace().collect();
         let number: u32 = words[0].parse().unwrap();
         let (x, z): (f32, f32) = (words[1].parse().unwrap(), words[2].parse().unwrap());
         let to = u64::from_str_radix(words[3], 16).unwrap();
-        let game = recorded_route(&var("WESTPLAY_ROUTES"), number);
+        let game = recorded_route(&var("TRUCKPLAY_ROUTES"), number);
         // The truck's heading: along the game's route from its first node to one 50 m on.
         let first = game[0];
         let on = game.iter().find(|node| (node.1 - first.1).hypot(node.2 - first.2) > 50.0).unwrap();
         let length = (on.1 - first.1).hypot(on.2 - first.2);
         let facing = [(on.1 - first.1) / length, (on.2 - first.2) / length];
         let (nowhere, scale) = (PathBuf::new(), routing::DEFAULT_SCALE);
-        let ask = Ask { id: 1, graph: nowhere, scale, x, z, facing, to, also: None, stops: None };
+        let ask = Ask { id: 1, graph: nowhere, scale, x, z, facing, to, also: None, stops: None, near: false };
         for &n in starts(&graph, &ask).iter().take(3) {
             let node = graph.nodes[n as usize];
             println!("start candidate {:x} ({:.0}, {:.0})", node.uid, node.x, node.z);
@@ -474,7 +559,7 @@ mod tests {
         // Handed over: the game's route against the fastest, step by step as the game would answer, its
         // route as recorded (no waypoints: what it plans for the destination alone).
         let mut handover =
-            crate::handover::Handover::new(planned.routes[0].clone(), planned.roads[0].clone(), &planned.positions[0]);
+            crate::handover::Handover::new(planned.routes[0].clone(), planned.roads[0].clone(), &planned.positions[0], crate::handover::MOST_VIAS);
         let game: Vec<u64> = game.iter().map(|node| node.0).collect();
         let step = handover.read(&game);
         println!("first step: {step:?}");

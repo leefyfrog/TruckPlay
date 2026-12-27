@@ -1,7 +1,7 @@
 //! Water that isn't painted terrain: rivers laid as curve models, pools and fountains as models. The game's own lists
 //! say neither: a model has water if a piece of it is drawn with a water effect, whatever a mod calls it.
 
-use std::collections::HashMap;
+use crate::fast::HashMap;
 
 use crate::files::GameFiles;
 use crate::sector::{Node, SubCurve};
@@ -50,7 +50,7 @@ pub fn find_water(files: &GameFiles, definitions: &mut Definitions) {
             continue;
         }
         // How far each part's water reaches across.
-        let mut parts: HashMap<u64, (f32, f32)> = HashMap::new();
+        let mut parts: HashMap<u64, (f32, f32)> = HashMap::default();
         let mut whole = (f32::MAX, f32::MIN);
         for piece in model_pieces(files, &materials, path, None, 0).iter().filter(|piece| is_water(piece)) {
             let Some(part) = string_to_token(&piece.part) else { continue };
@@ -58,7 +58,7 @@ pub fn find_water(files: &GameFiles, definitions: &mut Definitions) {
             *entry = (entry.0.min(piece.box_x.0), entry.1.max(piece.box_x.1));
             whole = (whole.0.min(piece.box_x.0), whole.1.max(piece.box_x.1));
         }
-        let mut variations: HashMap<u64, (f32, f32)> = HashMap::new();
+        let mut variations: HashMap<u64, (f32, f32)> = HashMap::default();
         for line in unit.all("variation") {
             let mut fields = line.trim_matches('"').split('|').map(str::trim);
             let Some(name) = fields.next().and_then(string_to_token) else { continue };

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { MediaSource } from '../../../shared/media'
-import { type ChangeDirection, MAX_COVER_WAIT_MS, readyToShow, TRACK_CHANGE_MS, trackKey } from './track'
+import { type ChangeDirection, changeDirection, MAX_COVER_WAIT_MS, readyToShow, TRACK_CHANGE_MS, trackKey } from './track'
 
 /** A track as the screen shows it. */
 export interface ShownTrack {
@@ -51,7 +51,7 @@ export function useTrackTransition(source: MediaSource | null, artwork: string |
     // A new track, ready: everything changes at once. A late cover keeps the old one until it arrives.
     const sameApp = shown?.source.id === source.id
     setLeaving({ track: shown })
-    setDirection('forward')
+    setDirection(changeDirection())
     setShown({ key: incomingKey, source, artwork: artwork ?? (sameApp ? (shown?.artwork ?? null) : null) })
   }
 

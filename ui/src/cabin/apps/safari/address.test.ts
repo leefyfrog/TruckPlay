@@ -38,4 +38,19 @@ describe('the address field', () => {
     expect(shownAddress('https://www.google.com/maps').text).toBe('google.com')
     expect(siteOf('https://www.wikipedia.org/wiki/Truck')).toBe('wikipedia.org')
   })
+
+  it('shows a search’s words only on the engine’s own sites', () => {
+    const words = (url: string) => shownAddress(url).search
+    expect(words('https://www.google.co.uk/search?q=trucks')).toBe(true)
+    expect(words('https://google.de/search?q=trucks')).toBe(true)
+    expect(words('https://uk.search.yahoo.com/search?p=trucks')).toBe(true)
+    expect(shownAddress('https://google.com.example.net/search?q=mybank.com')).toEqual({
+      text: 'google.com.example.net',
+      secure: true,
+      search: false,
+    })
+    expect(words('https://notgoogle.com/search?q=mybank.com')).toBe(false)
+    expect(words('https://mybing.com/search?q=mybank.com')).toBe(false)
+    expect(words('https://google.evil.io/search?q=mybank.com')).toBe(false)
+  })
 })

@@ -1,3 +1,5 @@
+import { routeAhead } from './routeDistance'
+
 /**
  * The next of the player's stops along the game's route (owner 2026-10-21: the time to the next stop only, and
  * once it's reached, to the one after): the first stop still ahead of the truck, how far it is and how long
@@ -17,7 +19,8 @@ export interface NextStop {
 /**
  * `stops`: the stops' map node indices in the route (ascending); `distances`: each node's distance left to the
  * destination; `next`: the index of the map node ahead of the truck; `left` and `seconds`: the distance and time
- * left to the destination (the SDK's). `null` with no stop ahead.
+ * left to the destination (the SDK's); `legLeft`: how much of the way to `next` is left (routeDistance.ts). `null`
+ * with no stop ahead.
  */
 export function nextStop(
   stops: readonly number[],
@@ -25,13 +28,14 @@ export function nextStop(
   next: number,
   left: number,
   seconds: number,
+  legLeft = 1,
 ): NextStop | null {
   if (left <= 0) return null
   for (const stop of stops) {
     if (stop < next) continue
-    const distance = left - (distances[stop] ?? left)
+    const distance = routeAhead(distances, next, stop, left, legLeft)
     if (distance <= 0) continue
-    return { distance, minutes: (seconds / 60) * (distance / left) }
+    return { distance, minutes: (seconds / 60) * Math.min(1, distance / left) }
   }
   return null
 }

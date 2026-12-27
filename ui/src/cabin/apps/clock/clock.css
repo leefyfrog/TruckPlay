@@ -1,0 +1,164 @@
+/* Clock (ClockApp.tsx), over the Truck app's pieces (truck/truck.css). */
+
+.shell .clock-big {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-size: 26px;
+  color: var(--apple-label-secondary);
+}
+
+.shell .clock-big strong {
+  font-size: 200px;
+  line-height: 1;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  white-space: nowrap;
+  color: var(--apple-label);
+  font-variant-numeric: tabular-nums;
+}
+
+.shell .clock-big b {
+  color: var(--apple-label);
+}
+
+.shell .clock-presets {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 14px;
+}
+
+.shell .clock-presets button {
+  height: 104px;
+  border-radius: 24px;
+  background: var(--apple-card);
+  color: var(--apple-label-secondary);
+  font-size: 18px;
+}
+
+.shell .clock-presets b {
+  display: block;
+  font-size: 40px;
+  line-height: 1.1;
+  color: var(--apple-label);
+}
+
+.shell .clock-presets button:disabled,
+.shell .truck-app .truck-action:disabled {
+  opacity: 0.4;
+}
+
+.shell .clock-list {
+  margin-bottom: 22px;
+}
+
+.shell .truck-list .clock-left {
+  font-size: calc(34px * min(1.4, var(--text-scale, 1)));
+  font-variant-numeric: tabular-nums;
+}
+
+.shell .clock-list li > span {
+  flex: 1;
+}
+
+.shell .clock-small {
+  flex: none;
+  height: 52px;
+  padding: 0 20px;
+  border-radius: 999px;
+  background: var(--apple-fill-tertiary);
+  color: var(--apple-label);
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.shell .clock-watch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 18px 0 26px;
+  text-align: center;
+}
+
+.shell .clock-watch > strong {
+  font-size: 112px;
+  line-height: 1.1;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.shell .clock-watch p {
+  margin: 4px 0 0;
+  font-size: calc(19px * var(--text-scale, 1));
+  color: var(--apple-label-secondary);
+}
+
+.shell .clock-watch .truck-action + .truck-action {
+  margin-left: 12px;
+}
+
+.shell .clock-watch .truck-list {
+  width: 100%;
+  margin-top: 22px;
+}
+
+.shell .clock-set,
+.shell .clock-by {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.shell .clock-set strong {
+  min-width: 250px;
+  text-align: center;
+  font-size: 80px;
+  line-height: 1.2;
+  font-weight: 700;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.shell .clock-by {
+  margin: 14px 0 26px;
+}
+
+.shell .clock-by .truck-action {
+  margin: 0;
+}
+
+@container carplay (max-height: 520px) {
+  .shell .clock-big {
+    font-size: 20px;
+  }
+
+  .shell .clock-big strong {
+    font-size: 140px;
+  }
+
+  .shell .clock-watch {
+    padding: 0 0 16px;
+  }
+
+  .shell .clock-watch > strong {
+    font-size: 84px;
+  }
+
+  .shell .clock-set strong {
+    min-width: 0;
+    font-size: 60px;
+  }
+
+  .shell .clock-set {
+    flex-wrap: nowrap;
+  }
+
+  .shell .clock-set .clock-small {
+    padding: 0 14px;
+  }
+}

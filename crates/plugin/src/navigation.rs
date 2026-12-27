@@ -1,12 +1,12 @@
 //! Changes the game's GPS route as the player does on the game's map (Maps' search: go to a place, add a stop,
-//! end the route): the app asks (the bridge's [`westplay_shared::RouteBlock`]), and on the game's main thread
+//! end the route): the app asks (the bridge's [`truckplay_shared::RouteBlock`]), and on the game's main thread
 //! (the end of a frame) the plugin gives the game's navigator its new waypoints, through the game's own
 //! function, as the game's map screen does. The game then plans the route through them; they are its own
 //! waypoints, on its map, changed there as any other.
 //!
 //! The game keeps them in its navigator (found as the host finds it, crates/host/src/route.rs): lists
 //! (`array_t`: data at `+0x08`, count at `+0x10`) of 0x18-byte targets, `{0, -1, map node, 2}`, where its
-//! "set targets" puts them (read from that function's own instructions: westplay_shared::navigator; ETS2 1.61's
+//! "set targets" puts them (read from that function's own instructions: truckplay_shared::navigator; ETS2 1.61's
 //! offsets here, ATS 1.62's 0x10 further on):
 //! - `+0x1F8`: the waypoints in route order, then, on a job, the job's destination;
 //! - `+0x248`: the waypoints, in the order they were added;
@@ -25,10 +25,11 @@
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
-use westplay_shared::navigator::{SET_TARGETS, Targets, read_set_targets};
-use westplay_shared::{RouteAction, RouteAnswer};
+use truckplay_shared::navigator::{SET_TARGETS, Targets, read_set_targets};
+use truckplay_shared::{RouteAction, RouteAnswer};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 
+use crate::scan::{self, Build, Places};
 use crate::{bridge, log};
 
 /// The game's limit on waypoints.
@@ -258,7 +259,7 @@ fn least_detour(
 }
 
 /// The route to `node` through `vias` (in order), each a waypoint the game's map shows, as the route the
-/// player picked in WestPlay: not on a job (whose destination the game keeps).
+/// player picked in TruckPlay: not on a job (whose destination the game keeps).
 fn follow(mode: u32, vias: &[Target], node: Option<Target>) -> Result<Planned, RouteAnswer> {
     if matches!(mode, 1..=4 | 6 | 7) {
         return Err(RouteAnswer::OnJob);
@@ -309,7 +310,7 @@ unsafe fn locate() -> Option<Game> {
         // SAFETY: no name: the game's own executable, mapped for the process's life.
         let base = unsafe { GetModuleHandleW(None) }.ok()?.0 as usize;
         // SAFETY: `base` is the game's executable, as mapped.
-        let image = unsafe { Image::of(base) }?;
+        let image = unsafe { Image::of_game(base) }?;
         let (core, navigator, set_targets, find_node, targets) = find(&image)?;
         log!(
             "waypoint: game code found: core {:#x}, navigator +{navigator:#x}, set targets {:#x}, find node {:#x};              in the navigator: mode +{:#x}, route +{:#x}, avoid +{:#x}, waypoints +{:#x}",
@@ -329,7 +330,7 @@ unsafe fn locate() -> Option<Game> {
         Some(Game { core: core as *const *mut u8, navigator, targets, set_targets, find_node })
     })();
     if found.is_none() {
-        log!("waypoint: the game's waypoint code isn't the version WestPlay knows; waypoints can't be added");
+        log!("waypoint: the game's waypoint code isn't the version TruckPlay knows; waypoints can't be added");
     }
     found
 }
@@ -359,6 +360,8 @@ pub(crate) struct Image {
     rdata: (usize, usize),
     /// Its unwind table (`.pdata`): where each of its functions starts and ends.
     pdata: Option<(usize, usize)>,
+    /// The places found at earlier starts (the game's own image: [`Image::of_game`]).
+    places: Option<Places>,
 }
 
 impl Image {
@@ -388,7 +391,40 @@ impl Image {
             text: section(b".text\0")?,
             rdata: section(b".rdata\0")?,
             pdata: section(b".pdata\0"),
+            places: None,
         })
+    }
+
+    /// The game's own executable mapped at `base`, with the places found in it at earlier starts of the same build
+    /// ([`Places`]): only looked at then, not looked for through all of its code.
+    ///
+    /// # Safety
+    /// As [`Image::of`].
+    pub(crate) unsafe fn of_game(base: usize) -> Option<Self> {
+        // SAFETY: the caller's contract.
+        let mut image = unsafe { Self::of(base) }?;
+        let u32_at = |rva: usize| image.bytes(rva, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        let header = u32_at(0x3c)? as usize;
+        let build = Build {
+            // The file header's TimeDateStamp, the optional header's CheckSum.
+            stamp: u32_at(header + 8)?,
+            checksum: u32_at(header + 24 + 64)?,
+            size: image.size as u32,
+            code: image.text.1 as u32,
+        };
+        image.places = Some(Places::open(truckplay_shared::probe::kept_file("places.txt"), build));
+        Some(image)
+    }
+
+    /// The address `find` finds for `key`, or the one it found at an earlier start if it's `still` it.
+    fn remembered(&self, key: u64, still: impl Fn(usize) -> bool, find: impl FnOnce() -> Option<usize>) -> Option<usize> {
+        let Some(places) = &self.places else { return find() };
+        let found = places.at(
+            key,
+            |rva| still(self.base + rva as usize),
+            || find().and_then(|at| u32::try_from(at.checked_sub(self.base)?).ok()),
+        );
+        found.map(|rva| self.base + rva as usize)
     }
 
     /// `len` bytes of the image at the address `at`, if they lie within it.
@@ -449,31 +485,37 @@ impl Image {
 
     /// Where `pattern` starts in the code, if exactly once (`None` in it: any byte).
     pub(crate) fn unique_masked(&self, pattern: &[Option<u8>]) -> Option<usize> {
-        let fits = |window: &[u8]| window.iter().zip(pattern).all(|(byte, wanted)| wanted.is_none_or(|w| *byte == w));
-        let mut found = self.code().windows(pattern.len()).enumerate().filter(|(_, w)| fits(w));
-        let (at, _) = found.next()?;
-        found.next().is_none().then_some(self.text.0 + at)
+        self.remembered(
+            scan::key("masked", pattern),
+            |at| self.code_at(at, pattern.len()).is_some_and(|code| scan::fits(code, pattern)),
+            || scan::unique_masked(self.code(), pattern).map(|at| self.text.0 + at),
+        )
     }
 
     /// Where a RIP-relative lea at `at` (an address in the code) points.
     fn lea_target(&self, at: usize) -> Option<usize> {
-        let offset = at.checked_sub(self.text.0)?;
-        let b = self.code().get(offset..offset + 7)?;
-        let rip_relative = (b[0] == 0x48 || b[0] == 0x4c) && b[1] == 0x8d && b[2] & 0xc7 == 0x05;
-        rip_relative.then(|| (at + 7).wrapping_add_signed(i32::from_le_bytes(b[3..7].try_into().unwrap()) as isize))
+        scan::lea_target(self.code(), self.text.0, at.checked_sub(self.text.0)?)
     }
 
     pub(crate) fn constant(&self, text: &[u8]) -> Option<usize> {
-        self.constants().windows(text.len()).position(|w| w == text).map(|at| self.rdata.0 + at)
+        self.remembered(
+            scan::key("constant", text),
+            |at| self.code_at(at, text.len()) == Some(text),
+            || scan::first(self.constants(), text).map(|at| self.rdata.0 + at),
+        )
     }
 
     /// The code loading the address `target` (a RIP-relative lea), if exactly one place does.
     pub(crate) fn unique_load(&self, target: usize) -> Option<usize> {
-        let mut found = (0..self.code().len().saturating_sub(7))
-            .map(|i| self.text.0 + i)
-            .filter(|&at| self.lea_target(at) == Some(target));
-        let at = found.next()?;
-        found.next().is_none().then_some(at)
+        self.remembered(
+            scan::key("load", target.wrapping_sub(self.base) as u64),
+            |at| self.lea_target(at) == Some(target),
+            || {
+                let mut found = scan::loads(self.code(), self.text.0, target);
+                let at = found.next()?;
+                found.next().is_none().then_some(self.text.0 + at)
+            },
+        )
     }
 
     /// The game's node lookup: of the lookups shaped like it, the one that names the node table
@@ -481,13 +523,9 @@ impl Image {
     fn find_node(&self) -> Option<usize> {
         let name = self.constant(b"??A?$array_t@PEAVnode_item_t@prism@@@prism@@QEAAAEAPEAVnode_item_t@1@_K@Z\0")?;
         let code = self.code();
-        let mut found =
-            code.windows(FIND_IN_TABLE_38.len()).enumerate().filter(|(_, w)| *w == FIND_IN_TABLE_38).filter(
-                |&(at, _)| {
-                    (at..(at + 0x80).min(code.len() - 7)).any(|i| self.lea_target(self.text.0 + i) == Some(name))
-                },
-            );
-        let (at, _) = found.next()?;
+        let mut found = scan::places(code, FIND_IN_TABLE_38)
+            .filter(|&at| (at..(at + 0x80).min(code.len() - 7)).any(|i| self.lea_target(self.text.0 + i) == Some(name)));
+        let at = found.next()?;
         found.next().is_none().then_some(self.text.0 + at)
     }
 
@@ -497,7 +535,7 @@ impl Image {
     fn navigator(&self) -> Option<(usize, usize)> {
         let name = self.constant(b"truck.navigation.distance\0")?;
         let code = self.code();
-        for site in (0..code.len() - 7).map(|i| self.text.0 + i).filter(|&at| self.lea_target(at) == Some(name)) {
+        for site in scan::loads(code, self.text.0, name).map(|at| self.text.0 + at) {
             for back in 1..=64 {
                 let Some(getter) = self.lea_target(site - back) else { continue };
                 let Some(b) = getter.checked_sub(self.text.0).and_then(|start| code.get(start..start + 48)) else {
@@ -517,7 +555,7 @@ impl Image {
 }
 
 /// A game executable's file laid out as Windows maps it: its headers, then each section at its address (for
-/// looking for the game's code in it as in the game: `WESTPLAY_GAME_EXES`).
+/// looking for the game's code in it as in the game: `TRUCKPLAY_GAME_EXES`).
 #[cfg(test)]
 pub(crate) fn mapped(file: &[u8]) -> Vec<u8> {
     let u16_at = |at: usize| u16::from_le_bytes([file[at], file[at + 1]]) as usize;
@@ -536,10 +574,10 @@ pub(crate) fn mapped(file: &[u8]) -> Vec<u8> {
     image
 }
 
-/// Each game build's executable named by `WESTPLAY_GAME_EXES` (paths separated by `;`), as Windows maps it.
+/// Each game build's executable named by `TRUCKPLAY_GAME_EXES` (paths separated by `;`), as Windows maps it.
 #[cfg(test)]
 pub(crate) fn game_exes() -> Vec<(String, Vec<u8>)> {
-    let exes = std::env::var("WESTPLAY_GAME_EXES").expect("WESTPLAY_GAME_EXES");
+    let exes = std::env::var("TRUCKPLAY_GAME_EXES").expect("TRUCKPLAY_GAME_EXES");
     exes.split(';')
         .filter(|exe| !exe.is_empty())
         .map(|exe| (exe.to_owned(), mapped(&std::fs::read(exe).unwrap())))
@@ -550,10 +588,10 @@ pub(crate) fn game_exes() -> Vec<(String, Vec<u8>)> {
 mod tests {
     use super::*;
 
-    /// The waypoint code found in each game build named by `WESTPLAY_GAME_EXES` (ETS2's, ATS's), each piece
+    /// The waypoint code found in each game build named by `TRUCKPLAY_GAME_EXES` (ETS2's, ATS's), each piece
     /// exactly once, printed.
     #[test]
-    #[ignore = "needs game executables: WESTPLAY_GAME_EXES"]
+    #[ignore = "needs game executables: TRUCKPLAY_GAME_EXES"]
     fn finds_the_waypoint_code_in_each_game_build() {
         for (exe, image) in game_exes() {
             let base = image.as_ptr() as usize;

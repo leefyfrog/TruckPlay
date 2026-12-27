@@ -1,0 +1,15 @@
+[package]
+name = "truckplay-cluster"
+description = "Draws TruckPlay's instrument cluster: the truck's own dashboard display, replaced"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Draws without the graphics card, which the game has: a small picture, some times a second.
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }
+ttf-parser = "0.25"
+
+[lints]
+workspace = true

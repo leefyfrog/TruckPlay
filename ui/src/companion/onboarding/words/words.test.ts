@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { HVT_MAP_MESSAGES } from '../../../cabin/maps/blockedMap'
-import { count, languageOf, languages, type Plural, type Words, wordsFor } from '.'
+import { count, percent, languageOf, languages, type Plural, WORDS, type Words, wordsFor } from '.'
 
 /** Every count's words in `words`. */
 function plurals(words: Words): [string, Plural][] {
@@ -25,8 +25,8 @@ describe('the onboarding’s words', () => {
     expect(languages()).toEqual(Object.keys(HVT_MAP_MESSAGES).sort())
   })
 
-  it.each(languages())('%s has a form for every count it shows, by its plural rules', (code) => {
-    const words = wordsFor(code)
+  it.each(languages())('%s has a form for every count it shows, by its plural rules', async (code) => {
+    const words = await WORDS.load(code)
     const rules = new Intl.PluralRules(words.locale)
     for (const [name, plural] of plurals(words)) {
       for (let n = 0; n <= 150; n++) {
@@ -37,8 +37,8 @@ describe('the onboarding’s words', () => {
     }
   })
 
-  it.each(languages())('%s fills in what it names, and leaves nothing empty', (code) => {
-    const words = wordsFor(code)
+  it.each(languages())('%s fills in what it names, and leaves nothing empty', async (code) => {
+    const words = await WORDS.load(code)
     for (const [path, text] of texts(words)) expect(text.trim(), path).not.toBe('')
     expect(words.summary.version).toContain('{version}')
     expect(words.check.withMods).toContain('{map}')
@@ -67,5 +67,12 @@ describe('the onboarding’s words', () => {
     // A language the game doesn't have: the next one Windows lists, else English.
     expect(languageOf(['xh-ZA', 'de-DE'])).toBe('de_de')
     expect(languageOf(['xh-ZA'])).toBe('en_us')
+  })
+})
+
+describe('a share in words', () => {
+  it('is all of it only once it’s done', () => {
+    const words = wordsFor('en_us')
+    expect([0, 0.123, 0.996, 0.9999, 1].map((share) => percent(words, share))).toEqual(['0%', '12%', '99%', '99%', '100%'])
   })
 })

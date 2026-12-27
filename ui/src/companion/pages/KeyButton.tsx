@@ -32,8 +32,16 @@ export function KeyButton({
   pressKey: string
 }) {
   const button = useRef<HTMLButtonElement>(null)
+  // As they are now, for the listeners: `choose` and `listen` are new with every render of the page (each status it
+  // hears of), and listening again for each would forget the keys held down.
+  const latest = useRef({ choose, listen })
+  useEffect(() => {
+    latest.current = { choose, listen }
+  })
   useEffect(() => {
     if (!listening) return
+    const choose = (binding: Binding) => latest.current.choose(binding)
+    const listen = (on: boolean) => latest.current.listen(on)
     let held = false
     // The Shift, Ctrl or Alt last pressed, taken as it's let go if no other key came with it.
     let modifier: KeyCode | null = null
@@ -104,7 +112,7 @@ export function KeyButton({
     ]
     handlers.forEach(([name, handler, capture]) => window.addEventListener(name, handler, capture))
     return () => handlers.forEach(([name, handler, capture]) => window.removeEventListener(name, handler, capture))
-  }, [listening, interactionKey, choose, listen])
+  }, [listening, interactionKey])
 
   return (
     <button

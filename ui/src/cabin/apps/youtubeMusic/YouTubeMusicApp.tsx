@@ -26,7 +26,7 @@ const FIELD = 'youtube-music-search'
 const ALL_TABS: readonly Tab[] = [...TABS, 'search']
 
 /**
- * YouTube Music: WestPlay's own app in the look of YouTube Music's tablet app, sized for the cab. On top, its
+ * YouTube Music: TruckPlay's own app in the look of YouTube Music's tablet app, sized for the cab. On top, its
  * mark (Back over a page), Search and the account; under it the page, each tab's kept where it was left; at the
  * foot the mini player over the tabs (Home, Explore, Library); pressed, Now Playing rises over all.
  */
@@ -179,11 +179,11 @@ export function YouTubeMusicApp() {
               <button
                 key={each}
                 type="button"
-                className={each === tab ? 'ytm-tab on' : 'ytm-tab'}
+                className={on ? 'ytm-tab on' : 'ytm-tab'}
                 aria-pressed={each === tab}
                 onClick={() => go(each)}
               >
-                <TabGlyph tab={each} on={on && each === tab} />
+                <TabGlyph tab={each} on={on} />
                 <span>{words.tabs[each]}</span>
               </button>
             )

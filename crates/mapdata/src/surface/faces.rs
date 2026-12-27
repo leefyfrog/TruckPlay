@@ -1,6 +1,6 @@
 //! A model's drawn pieces: their triangles, what their materials say, how two-layer materials blend.
 
-use std::collections::HashMap;
+use crate::fast::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 

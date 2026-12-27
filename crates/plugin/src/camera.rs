@@ -86,13 +86,13 @@ pub unsafe fn locate() {
         // SAFETY: no name: the game's own executable, mapped for the process's life.
         let base = unsafe { GetModuleHandleW(None) }.ok()?.0 as usize;
         // SAFETY: `base` is the game's executable, as mapped.
-        let image = unsafe { Image::of(base) }?;
+        let image = unsafe { Image::of_game(base) }?;
         let position = find(&image)?;
         log!("camera: found at +{:#x}", position - base);
         Some(position)
     })();
     if found.is_none() {
-        log!("camera: the game's camera code isn't the version WestPlay knows; the camera isn't known");
+        log!("camera: the game's camera code isn't the version TruckPlay knows; the camera isn't known");
     }
     POSITION.store(found.unwrap_or(0), Ordering::Release);
 }
@@ -127,9 +127,9 @@ pub fn position() -> Option<[f32; 3]> {
 mod tests {
     use super::*;
 
-    /// The camera's position found in each game build named by `WESTPLAY_GAME_EXES` (ETS2's, ATS's), printed.
+    /// The camera's position found in each game build named by `TRUCKPLAY_GAME_EXES` (ETS2's, ATS's), printed.
     #[test]
-    #[ignore = "needs game executables: WESTPLAY_GAME_EXES"]
+    #[ignore = "needs game executables: TRUCKPLAY_GAME_EXES"]
     fn finds_the_camera_in_each_game_build() {
         for (exe, image) in crate::navigation::game_exes() {
             let base = image.as_ptr() as usize;

@@ -1,6 +1,7 @@
 import { postToHost } from '../../shared/host'
 import { useLive } from '../state/store'
 import { guidanceLine } from './guidance'
+import { legLeftOf } from './routeDistance'
 
 /** How often the cab's guidance is written to the host's log while there's a route (as the host's own route line). */
 const SAY_EVERY_MS = 30_000
@@ -13,7 +14,8 @@ const SAY_EVERY_MS = 30_000
 export function logGuidance(): () => void {
   const timer = window.setInterval(() => {
     const { route, routeNext, telemetry } = useLive.getState()
-    const line = route && guidanceLine(route, routeNext, telemetry?.navigationDistance ?? 0)
+    const legLeft = route ? legLeftOf(route.nodes, routeNext, telemetry && [telemetry.x, telemetry.z]) : 1
+    const line = route && guidanceLine(route, routeNext, telemetry?.navigationDistance ?? 0, legLeft)
     if (line) postToHost({ type: 'guidance', line })
   }, SAY_EVERY_MS)
   return () => window.clearInterval(timer)

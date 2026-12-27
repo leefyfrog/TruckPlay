@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { carriesLaunch, type Launch, launchFor, transitionKind } from './launch'
+import { launchFor, transitionKind, windowAt } from './launch'
 import type { Route } from './navigation'
 
 const home: Route = { kind: 'home' }
@@ -28,30 +28,18 @@ describe('launchFor', () => {
   })
 })
 
-describe('carriesLaunch', () => {
-  const open: Launch = { app: 'music', origin: 'home', direction: 'open' }
-  const close: Launch = { app: 'music', origin: 'home', direction: 'close' }
-  const homeIcon = { kind: 'icon', origin: 'home' } as const
-  const sidebarIcon = { kind: 'icon', origin: 'sidebar' } as const
-  const window = { kind: 'window' } as const
+describe('windowAt', () => {
+  const window = { left: 10, top: 20, width: 1200, height: 700 }
 
-  it('opening: the icon before the navigation, the window after', () => {
-    expect(carriesLaunch({ launch: open, phase: 'from' }, 'music', homeIcon)).toBe(true)
-    expect(carriesLaunch({ launch: open, phase: 'from' }, 'music', window)).toBe(false)
-    expect(carriesLaunch({ launch: open, phase: 'to' }, 'music', homeIcon)).toBe(false)
-    expect(carriesLaunch({ launch: open, phase: 'to' }, 'music', window)).toBe(true)
+  it('scales the window about its icon, to its size', () => {
+    expect(windowAt(window, { x: 410, y: 220, width: 240 }, 1)).toEqual({ origin: '400.0px 200.0px', scale: 0.2 })
+    // The screen drawn at another zoom: the origin is in its own px.
+    expect(windowAt(window, { x: 410, y: 220, width: 240 }, 2).origin).toBe('200.0px 100.0px')
   })
 
-  it('closing: the window before, the Home icon after', () => {
-    expect(carriesLaunch({ launch: close, phase: 'from' }, 'music', window)).toBe(true)
-    expect(carriesLaunch({ launch: close, phase: 'to' }, 'music', homeIcon)).toBe(true)
-    expect(carriesLaunch({ launch: close, phase: 'to' }, 'music', window)).toBe(false)
-  })
-
-  it('only the clicked icon of the launching app takes part', () => {
-    expect(carriesLaunch({ launch: open, phase: 'from' }, 'music', sidebarIcon)).toBe(false)
-    expect(carriesLaunch({ launch: open, phase: 'from' }, 'maps', homeIcon)).toBe(false)
-    expect(carriesLaunch({ launch: null, phase: 'from' }, 'music', homeIcon)).toBe(false)
+  it('never makes a dot of it, and settles in with no icon to come from', () => {
+    expect(windowAt(window, { x: 60, y: 300, width: 40 }, 1).scale).toBe(0.12)
+    expect(windowAt(window, null, 1)).toEqual({ origin: '50% 50%', scale: 0.9 })
   })
 })
 

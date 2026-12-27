@@ -1,4 +1,4 @@
-//! The player's own wallpapers and icon sets (the companion's Customize), kept in WestPlay's `customize`
+//! The player's own wallpapers and icon sets (the companion's Customize), kept in TruckPlay's `customize`
 //! folder beside its maps:
 //!
 //! - `wallpapers/`: any image, a wallpaper of its own for both Light and Dark mode, or with its dark look beside
@@ -6,14 +6,14 @@
 //!   Picking either file brings both; a folder brings all of its wallpapers.
 //! - `icons/<set>/`: an icon set: a file for each app, named by its role (`maps.png`, `youtube-music.webp`,
 //!   [`ICON_ROLES`]), or two that follow Light and Dark (`maps.light.png`, `maps.dark.png`). A role it leaves out
-//!   keeps WestPlay's own icon.
+//!   keeps TruckPlay's own icon.
 //!
 //! Served to the cabin page at `https://westplay.customize/` (the host) and to the companion at
-//! `westplay-customize://` (the app). What's added is checked first: images only (each one decoded, an SVG
+//! `truckplay-customize://` (the app). What's added is checked first: images only (each one decoded, an SVG
 //! looked at), each within a size, icons only by their exact names. Nothing is guessed: what's left out is
 //! reported, by name, with why. A file is read only once its name, type and place in the set are known to be wanted,
 //! and never past its size limit: a pack or folder with other big files in it (a video, a zip that unpacks huge)
-//! can't make WestPlay hold them all in memory (reported by kocaemre on GitHub, 2026-11-04).
+//! can't make TruckPlay hold them all in memory (reported by kocaemre on GitHub, 2026-11-04).
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -21,13 +21,13 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-/// The folder's name, in WestPlay's data folder.
+/// The folder's name, in TruckPlay's data folder.
 pub const FOLDER: &str = "customize";
 const WALLPAPERS: &str = "wallpapers";
 const ICONS: &str = "icons";
 
 /// An icon's file name (without its extension), and the role the cabin page knows it by.
-pub const ICON_ROLES: [(&str, &str); 13] = [
+pub const ICON_ROLES: [(&str, &str); 23] = [
     ("maps", "maps"),
     ("music", "music"),
     ("spotify", "spotify"),
@@ -41,6 +41,16 @@ pub const ICON_ROLES: [(&str, &str); 13] = [
     ("youtube-music", "youtubeMusic"),
     ("player", "player"),
     ("safari", "safari"),
+    ("radio", "radio"),
+    ("truck", "truck"),
+    ("clock", "clock"),
+    ("games", "games"),
+    ("tools", "tools"),
+    ("twitch", "twitch"),
+    ("kick", "kick"),
+    ("vimeo", "vimeo"),
+    ("instagram", "instagram"),
+    ("facebook", "facebook"),
 ];
 
 /// The kinds of image a wallpaper can be.
@@ -61,6 +71,8 @@ const ZIP_ENTRIES_MAX: usize = 500;
 pub struct Customizations {
     pub wallpapers: Vec<Wallpaper>,
     pub icon_sets: Vec<IconSet>,
+    /// The web apps' own icons there (`apps/<app>.png`), and when each was written.
+    pub app_icons: BTreeMap<String, u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -79,6 +91,9 @@ pub struct IconSet {
     pub name: String,
     /// Each icon it has, by the cabin page's role.
     pub icons: BTreeMap<&'static str, Icon>,
+    /// When its files were last written (seconds since 1970): a set added again keeps its files' names, and the pages
+    /// ask for them anew by it.
+    pub written: u64,
 }
 
 /// An icon, for a light screen and a dark one (the same file for both when it's one icon).
@@ -115,7 +130,11 @@ pub struct Added {
 
 /// Lists what's in the `customize` folder `dir` (none of it if it isn't there).
 pub fn list(dir: &Path) -> Customizations {
-    Customizations { wallpapers: wallpapers(&dir.join(WALLPAPERS)), icon_sets: icon_sets(&dir.join(ICONS)) }
+    Customizations {
+        wallpapers: wallpapers(&dir.join(WALLPAPERS)),
+        icon_sets: icon_sets(&dir.join(ICONS)),
+        app_icons: crate::app_icons::list(dir),
+    }
 }
 
 /// A wallpaper file's name: its wallpaper's name (`silk` of `silk.dark.jpg`) and which look the file is for:
@@ -187,6 +206,10 @@ fn icon_sets(dir: &Path) -> Vec<IconSet> {
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .filter_map(|entry| {
             let name = entry.file_name().to_str()?.to_owned();
+            // One being added, or on its way out (`add_icon_set`).
+            if name.starts_with('.') {
+                return None;
+            }
             let mut found: Vec<(&'static str, Look, String)> = files(&entry.path())
                 .into_iter()
                 .filter_map(|(_, file)| {
@@ -207,7 +230,10 @@ fn icon_sets(dir: &Path) -> Vec<IconSet> {
                     icon.dark = Some(path);
                 }
             }
-            (!icons.is_empty()).then_some(IconSet { name, icons })
+            let written = std::fs::metadata(entry.path()).and_then(|metadata| metadata.modified()).ok();
+            let written =
+                written.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |at| at.as_secs());
+            (!icons.is_empty()).then_some(IconSet { name, icons, written })
         })
         .collect();
     sets.sort_by_key(|set| set.name.to_lowercase());
@@ -370,11 +396,28 @@ fn add_icon_set(
     }
     let sets = dir.join(ICONS);
     std::fs::create_dir_all(&sets)?;
-    let kept = free_name(&sets, &plain_name(name));
+    // A set of the same name is the same one added again (its folder or .zip, its icons changed since): replaced, once
+    // the new one is whole.
+    let kept = plain_name(name);
     let folder = sets.join(&kept);
-    std::fs::create_dir(&folder)?;
-    for (_, _, file, bytes) in icons {
-        write_new(&folder.join(file), &bytes)?;
+    let coming = sets.join(format!(".{kept}.adding"));
+    let _ = std::fs::remove_dir_all(&coming);
+    std::fs::create_dir(&coming)?;
+    let written = icons.iter().try_for_each(|(_, _, file, bytes)| write_new(&coming.join(file), bytes));
+    let placed = written.and_then(|()| {
+        let old = sets.join(format!(".{kept}.old"));
+        let _ = std::fs::remove_dir_all(&old);
+        if folder.exists() {
+            std::fs::rename(&folder, &old)?;
+        }
+        std::fs::rename(&coming, &folder)?;
+        // A page may be reading one of its icons: removed at the next adding then.
+        let _ = std::fs::remove_dir_all(&old);
+        Ok(())
+    });
+    if let Err(error) = placed {
+        let _ = std::fs::remove_dir_all(&coming);
+        return Err(error);
     }
     report.added.push(kept);
     Ok(report)
@@ -492,20 +535,6 @@ fn plain_name(name: &str) -> String {
     if plain.is_empty() { "Icons".into() } else { plain.into() }
 }
 
-/// `name` in `folder`, or with a number added before its extension (and before `.dark`/`.light`) if it's
-/// taken: `Dusk (2).dark.jpg`.
-fn free_name(folder: &Path, name: &str) -> String {
-    let name = plain_name(name);
-    if !folder.join(&name).exists() {
-        return name;
-    }
-    let (base, rest) = match name.split_once('.') {
-        Some((base, rest)) if !base.is_empty() => (base.to_owned(), format!(".{rest}")),
-        _ => (name.clone(), String::new()),
-    };
-    (2..).map(|n| format!("{base} ({n}){rest}")).find(|candidate| !folder.join(candidate).exists()).unwrap_or(name)
-}
-
 /// A wallpaper's name in `folder`, or with a number added if a wallpaper there has it (`Silk (2)`): any of its
 /// files (`Silk.jpg`, `silk.dark.png`) takes the name.
 fn free_wallpaper_name(folder: &Path, name: &str) -> String {
@@ -531,7 +560,7 @@ mod tests {
     use super::*;
 
     fn folder(test: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("westplay-customize-{test}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("truckplay-customize-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -719,6 +748,23 @@ mod tests {
         assert!(!dir.join("escape").exists() && !source.join("escape").exists());
         let _ = std::fs::remove_dir_all(&source);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_icon_set_added_again_replaces_itself() {
+        let dir = folder("icons-again");
+        let source = dir.join("from").join("Night");
+        std::fs::create_dir_all(&source).unwrap();
+        for role in ["maps", "music"] {
+            std::fs::write(source.join(format!("{role}.png")), png(9)).unwrap();
+        }
+        assert_eq!(add_icon_set_from_folder(&dir, &source).unwrap().added, ["Night"]);
+        std::fs::remove_file(source.join("music.png")).unwrap();
+        assert_eq!(add_icon_set_from_folder(&dir, &source).unwrap().added, ["Night"]);
+        let sets = icon_sets(&dir.join(ICONS));
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].icons.keys().collect::<Vec<_>>(), [&"maps"], "as it is now, nothing left of before");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -6,7 +6,8 @@
 //! scaled as if the world lay on the equator, where a degree is the same distance both ways and Web
 //! Mercator barely bends: [`to_lng_lat`]. The UI places the truck with the same scale.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use crate::fast::{HashMap, HashSet};
 
 use crate::access::{Access, Through};
 use crate::geometry::{self, Point, PrefabPlacement, distance};
@@ -135,7 +136,7 @@ const AREA_ZOOM: u8 = 12;
 /// fuel brands and cities' areas known, the items in reach and the junctions' footprints laid, each piece of painted
 /// water's last item found (water reach), every item drawn, the water shown, the sea found, the land traced, the
 /// places' access worked out (then the places routed). By the time each took: the base map (34 s) and ProMods 2.84
-/// (57 s), normal effort, 2026-11-12 (`WESTPLAY_MAP_PHASES`; the items 56%, the water reach 16%, a step the steps
+/// (57 s), normal effort, 2026-11-12 (`TRUCKPLAY_MAP_PHASES`; the items 56%, the water reach 16%, a step the steps
 /// measured before it, 2026-10-18, didn't have: the review of 2026-11-11, M3).
 const DRAWING_STEPS: [f32; 9] = [0.04, 0.04, 0.115, 0.27, 0.83, 0.883, 0.942, 0.987, 0.993];
 
@@ -202,7 +203,7 @@ pub fn export(
     let mut counts = Counts::default();
     progress(0.0);
     // City token → its largest area and that area's centre.
-    let mut cities: HashMap<u64, (f32, Point)> = HashMap::new();
+    let mut cities: HashMap<u64, (f32, Point)> = HashMap::default();
     // Ferry port or train terminal token → whether it's a train terminal, and its docks' positions.
     let mut ferries: BTreeMap<u64, (bool, Vec<Point>)> = BTreeMap::new();
     // The places overlays mark, and those prefabs do (an overlay may mark one a prefab already has).
@@ -213,9 +214,9 @@ pub fn export(
     // Where the player can be routed: each place as found (its kind, name, where, and the junction it's
     // part of), routed once every junction's joined ends and every road are known.
     let mut to_route: Vec<(Place, Option<String>, Point, Option<u64>)> = Vec::new();
-    let mut joined_ends: HashMap<u64, Vec<(u64, Point)>> = HashMap::new();
+    let mut joined_ends: HashMap<u64, Vec<(u64, Point)>> = HashMap::default();
     // The ways through the prefabs of what a service area offers.
-    let mut ways_through: HashMap<u64, Vec<Through>> = HashMap::new();
+    let mut ways_through: HashMap<u64, Vec<Through>> = HashMap::default();
     let mut road_ends = NodeGrid::default();
     // Land goes straight onto the sea's grid (a whole map's terrain is millions of quads). Painted water is
     // read first, and the land over it kept as the land is read: the water is painted on the grid and drawn
@@ -253,7 +254,7 @@ pub fn export(
     crate::phases::mark("area: items in reach, footprints");
     let drawn: Vec<usize> = (0..map.items.len()).filter(|&index| bounds.overlaps(&map.items[index].bounds)).collect();
     // Roads by uid, to let a road's terrain go once the last road with its uid is drawn (two may share one).
-    let mut roads_left: HashMap<u64, usize> = HashMap::new();
+    let mut roads_left: HashMap<u64, usize> = HashMap::default();
     for &index in &drawn {
         if let ItemData::Road { .. } = map.items[index].data {
             *roads_left.entry(map.items[index].uid).or_default() += 1;
@@ -970,7 +971,7 @@ impl CellIndex {
     const WIDE: u64 = 1 << 16;
 
     fn new(size: f32) -> Self {
-        Self { size, cells: HashMap::new(), range: None, wide: Vec::new() }
+        Self { size, cells: HashMap::default(), range: None, wide: Vec::new() }
     }
 
     /// Files `thing` by the cells its quads reach (once each); quads with a corner that isn't a place, nowhere.
@@ -1037,12 +1038,16 @@ const WATER_CRUMB: f32 = 0.05;
 /// Points dropped from the traced shapes where they add less than this, metres.
 const WATER_TOLERANCE: f32 = 0.2;
 
-/// The most points a piece of painted water's lattice has ([`shown_water`]): four times the largest of the base game
+/// The most points a piece of painted water's lattice has ([`shown_water`]): twice the largest of the base game
 /// and ProMods with its add-ons (7.87 million, a piece about 5.6 km across: 2026-11-12, map_check with
-/// `WESTPLAY_MAP_PHASES`), each point up to about 40 bytes as it's traced. A piece past it, a damaged one's or a map's
+/// `TRUCKPLAY_MAP_PHASES`), each point up to about 40 bytes as it's traced. A piece past it, a damaged one's or a map's
 /// out of all measure, is looked at more coarsely, never at a size its numbers alone decide (the review of 2026-11-11,
 /// M6).
-const MOST_WATER_LATTICE: u64 = 1 << 25;
+const MOST_WATER_LATTICE: u64 = 1 << 24;
+/// A piece with more points than this is looked at with no other such piece at the same time: hundreds of megabytes each,
+/// on every thread at once they ran a PC with hundreds of map mods out of memory.
+const BIG_WATER_LATTICE: u64 = 1 << 21;
+static BIG_WATER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The points a lattice of `step` has across a piece `width` by `depth` (m) and twice the step round it.
 fn lattice_points(width: f32, depth: f32, step: f32) -> (usize, usize) {
@@ -1094,6 +1099,11 @@ fn shown_water(
     let origin = [x0 - reach, z0 - reach];
     let (nx, nz) = lattice_points(x1 - x0, z1 - z0, step);
     crate::phases::most("painted water's lattice, points", nx as u64 * nz as u64);
+    let _alone =
+        (nx as u64 * nz as u64 > BIG_WATER_LATTICE).then(|| BIG_WATER.lock().unwrap_or_else(|e| e.into_inner()));
+    if stopped() {
+        return Vec::new();
+    }
     // The cells it's looked at in: its points', and those just past its pieces' edges, `reach` and a step beyond
     // them (`open_past`). Its own triangles, its land's and its edges are filed in those alone.
     let looked = {
@@ -1107,7 +1117,7 @@ fn shown_water(
     // Quads as triangles, by the cells their boxes reach.
     let triangles = |quads: &[[Vertex; 4]]| {
         let triangles: Vec<[Vertex; 3]> = quads.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]).collect();
-        let mut cells: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+        let mut cells: HashMap<(i32, i32), Vec<u32>> = HashMap::default();
         for (index, triangle) in triangles.iter().enumerate() {
             if index % 1024 == 0 && stopped() {
                 break;
@@ -1128,7 +1138,7 @@ fn shown_water(
         .flatten()
         .flat_map(|ring| (0..ring.len()).map(|i| (ring[i], ring[(i + 1) % ring.len()])))
         .collect();
-    let mut edge_cells: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+    let mut edge_cells: HashMap<(i32, i32), Vec<u32>> = HashMap::default();
     for (index, &(a, b)) in edges.iter().enumerate() {
         let (x0, x1) = (a[0].min(b[0]) - reach, a[0].max(b[0]) + reach);
         let (z0, z1) = (a[1].min(b[1]) - reach, a[1].max(b[1]) + reach);
@@ -1787,7 +1797,7 @@ struct FuelBrands {
 }
 
 fn fuel_brands(map: &Map, definitions: &Definitions, strings: &Strings, prefabs: &mut Prefabs) -> FuelBrands {
-    let mut models = HashMap::new();
+    let mut models = HashMap::default();
     let mut stations = Vec::new();
     for item in &map.items {
         let ItemData::Prefab { model, .. } = &item.data else { continue };
@@ -1812,7 +1822,7 @@ fn fuel_brands(map: &Map, definitions: &Definitions, strings: &Strings, prefabs:
         };
         sites.push((*company, site));
     }
-    let mut brands = FuelBrands { companies: HashSet::new(), stations: HashMap::new() };
+    let mut brands = FuelBrands { companies: HashSet::default(), stations: HashMap::default() };
     for (company, owned) in brand_stations(&sites, &stations) {
         let Some(name) = definitions.companies.get(&company) else { continue };
         let name = strings.resolve(name).unwrap_or(name);
@@ -1842,7 +1852,7 @@ enum Site {
 /// with none is still a fuel company.
 fn brand_stations(sites: &[(u64, Site)], stations: &[(u64, Point)]) -> HashMap<u64, Vec<u64>> {
     // Each company's stations, each with how far from its site; `None` once a site of it isn't a station.
-    let mut brands: HashMap<u64, Option<Vec<(u64, f32)>>> = HashMap::new();
+    let mut brands: HashMap<u64, Option<Vec<(u64, f32)>>> = HashMap::default();
     for &(company, site) in sites {
         let found: Vec<(u64, f32)> = match site {
             Site::Station(prefab) => vec![(prefab, 0.0)],
@@ -1862,7 +1872,7 @@ fn brand_stations(sites: &[(u64, Site)], stations: &[(u64, Point)]) -> HashMap<u
     let brands: Vec<(u64, Vec<(u64, f32)>)> =
         brands.into_iter().filter_map(|(company, owned)| Some((company, owned?))).collect();
     // Each station's company: the nearest, then the lowest.
-    let mut owner: HashMap<u64, (f32, u64)> = HashMap::new();
+    let mut owner: HashMap<u64, (f32, u64)> = HashMap::default();
     for (company, owned) in &brands {
         for &(station, away) in owned {
             let best = owner.entry(station).or_insert((away, *company));
@@ -1974,7 +1984,7 @@ const SAME_DESTINATION: f32 = 150.0;
 /// first.
 fn one_each(destinations: Vec<Destination>) -> Vec<Destination> {
     let cell = |at: Point| ((at[0] / SAME_DESTINATION).floor() as i32, (at[1] / SAME_DESTINATION).floor() as i32);
-    let mut kept: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+    let mut kept: HashMap<(i32, i32), Vec<usize>> = HashMap::default();
     let mut each = Vec::new();
     for destination in destinations {
         let (x, z) = cell(destination.at);

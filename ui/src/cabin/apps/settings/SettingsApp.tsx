@@ -16,11 +16,14 @@ import {
   setTabBar,
   timeframeStart,
   useSafari,
+  PAGE_SIZES,
+  setPageSize,
 } from '../safari/safari'
 import { timeframeName } from '../safari/SafariApp'
 import { DASHBOARD_WIDGETS, type DashboardWidget, useCabin, useLive } from '../../state/store'
 import { useText } from '../../state/text'
 import { TEXT_SIZES } from '../../state/textSize'
+import { CURSOR_SIZES, nextStep, ZOOMS } from '../../state/zoom'
 import {
   AppearanceGlyph,
   CheckGlyph,
@@ -34,12 +37,13 @@ import {
 } from './glyphs'
 import { type SettingsPage, useSettings } from './settings'
 import './settings.css'
-import { cabClock, EQUALIZER_BANDS, EQUALIZER_MOST, type Equalizer, isInHost, postToHost } from '../../../shared/host'
+import { ClusterPreview, ClusterThemes } from '../../../shared/ClusterPreview'
+import { CLUSTER_COLORS, CLUSTER_THEMES, CLUSTER_VIEW_NAMES, CLUSTER_VIEWS, cabClock, EQUALIZER_BANDS, EQUALIZER_MOST, type Equalizer, isInHost, postToHost, type Units } from '../../../shared/host'
 
 /**
  * The Settings app, in iOS 26's Settings look: a large title, inset grouped cards, coloured tiles, chevrons
  * and pill switches, in Apple's colours (shell/apple.css). Only the player's own CarPlay choices live here;
- * WestPlay's management (the cab's sound, the companion's options) belongs to the companion window.
+ * TruckPlay's management (the cab's sound, the companion's options) belongs to the companion window.
  *
  * Appearance (with Text Size), Wallpaper, the Dashboard's widgets, Now Playing's album art, the Equalizer, and the
  * clock's 24-hour time.
@@ -69,6 +73,8 @@ function PageContent({ page }: { page: SettingsPage }) {
       return <WallpaperPage />
     case 'dashboard':
       return <DashboardPage />
+    case 'clusterThemes':
+      return <ClusterThemesPage />
     case 'nowPlaying':
       return <NowPlayingPage />
     case 'sound':
@@ -169,10 +175,14 @@ function SafariPage() {
   const engine = useSafari((state) => state.engine)
   const tabBar = useSafari((state) => state.tabBar)
   const tinted = useSafari((state) => state.pageColour)
+  const pageSize = useSafari((state) => state.pageSize)
   return (
     <Page title={text.apps.safari}>
       <Group>
         <NavRow label={text.safari.searchEngine} value={engineName(engine)} onOpen={() => open('searchEngine')} />
+      </Group>
+      <Group footer="Every website, on top of the screen’s own Zoom. A single site’s size is in its page menu.">
+        <StepRow label="Website size" steps={PAGE_SIZES} value={pageSize} onChange={setPageSize} />
       </Group>
       <Group header={text.safari.tabs}>
         <CheckRow label={text.safari.separateTabBar} on={tabBar === 'separate'} onPick={() => setTabBar('separate')} />
@@ -241,7 +251,7 @@ function SearchEnginePage() {
   )
 }
 
-/** Date & Time: 24-Hour Time, as iOS's (owner 2026-10-28); off, every time WestPlay shows is 12-hour, with AM and
+/** Date & Time: 24-Hour Time, as iOS's (owner 2026-10-28); off, every time TruckPlay shows is 12-hour, with AM and
  * PM but in the sidebar. */
 function DateTimePage() {
   const text = useText()
@@ -262,12 +272,16 @@ function AppearancePage() {
   const mode = useCabin((state) => state.appearanceMode)
   const setMode = useCabin((state) => state.setAppearanceMode)
   const wanted = useWantedAppearance()
-  // The Vehicle Bar: only on a screen that has one (the truck's own bar, beside WestPlay).
+  // The Vehicle Bar: only on a screen that has one (the truck's own bar, beside TruckPlay).
   const hasBar = useScreenProfile().oemStrip !== null
   const oemMode = useCabin((state) => state.oemMode)
   const chooseOemMode = useCabin((state) => state.chooseOemMode)
   const reduceTransparency = useCabin((state) => state.reduceTransparency)
   const setReduceTransparency = useCabin((state) => state.setReduceTransparency)
+  const zoom = useCabin((state) => state.zoom)
+  const chooseZoom = useCabin((state) => state.chooseZoom)
+  const cursorSize = useCabin((state) => state.cursorSize)
+  const chooseCursorSize = useCabin((state) => state.chooseCursorSize)
   const open = useSettings((state) => state.open)
   return (
     <Page title={text.settings.appearance}>
@@ -298,6 +312,13 @@ function AppearancePage() {
       </Group>
       <Group header={text.settings.brightness}>
         <BrightnessSlider />
+      </Group>
+      <Group
+        header="Size"
+        footer="Zoom makes everything on the screen larger or smaller, websites too. Handy with a wide field of view."
+      >
+        <StepRow label="Zoom" steps={ZOOMS} value={zoom} onChange={chooseZoom} />
+        <StepRow label="Cursor size" steps={CURSOR_SIZES} value={cursorSize} onChange={chooseCursorSize} />
       </Group>
       <Group>
         <NavRow label={text.settings.textSize} onOpen={() => open('textSize')} />
@@ -506,12 +527,54 @@ const THUMBNAIL_WIDTH = 600
 
 /** Which widgets the Dashboard shows (turn-by-turn always does while there's a route), and whether its map fills
  * it while driving (dashboard/idle.ts). */
+const UNITS: [Units, string][] = [
+  ['auto', 'Automatic'],
+  ['kmh', 'km/h and kilometers'],
+  ['mph', 'mph and miles'],
+]
+
+/** The instrument cluster's themes: the one chosen, coming up as it does in the truck, over all there are. */
+function ClusterThemesPage() {
+  const theme = useCabin((state) => state.clusterTheme)
+  const setTheme = useCabin((state) => state.setClusterTheme)
+  const view = useCabin((state) => state.clusterView)
+  return (
+    <Page title="Cluster themes">
+      <ClusterPreview theme={theme} view={view} className="settings-theme-preview" />
+      <p className="settings-group-footer">
+        {view === 'quiet'
+          ? 'The Night view keeps its own look. Pick another view to see your theme.'
+          : 'Pick one and it plays here and on your truck’s dashboard. Tap the picture to play it again.'}
+      </p>
+      <div className="settings-themes" role="radiogroup" aria-label="Cluster themes">
+        <ClusterThemes chosen={theme} view={view} className="settings-theme" choose={setTheme} mark={<CheckGlyph />} />
+      </div>
+    </Page>
+  )
+}
+
 function DashboardPage() {
   const text = useText()
+  const open = useSettings((state) => state.open)
+  const clusterTheme = useCabin((state) => state.clusterTheme)
+  const clusterNotices = useCabin((state) => state.clusterNotices)
+  const setClusterNotices = useCabin((state) => state.setClusterNotices)
   const widgets = useCabin((state) => state.dashboardWidgets)
   const setWidget = useCabin((state) => state.setDashboardWidget)
   const mapGrows = useCabin((state) => state.mapGrows)
   const setMapGrows = useCabin((state) => state.setMapGrows)
+  const cluster = useCabin((state) => state.cluster)
+  const setCluster = useCabin((state) => state.setCluster)
+  const clusterView = useCabin((state) => state.clusterView)
+  const setClusterView = useCabin((state) => state.setClusterView)
+  const clusterColor = useCabin((state) => state.clusterColor)
+  const setClusterColor = useCabin((state) => state.setClusterColor)
+  const clusterBlind = useCabin((state) => state.clusterBlind)
+  const setClusterBlind = useCabin((state) => state.setClusterBlind)
+  const units = useCabin((state) => state.units)
+  const setUnits = useCabin((state) => state.setUnits)
+  const mapLarge = useCabin((state) => state.mapLarge)
+  const setMapLarge = useCabin((state) => state.setMapLarge)
   const names: Record<DashboardWidget, string> = {
     nowPlaying: text.nowPlaying,
     destination: text.destination,
@@ -523,6 +586,39 @@ function DashboardPage() {
         {DASHBOARD_WIDGETS.map((widget) => (
           <SwitchRow key={widget} label={names[widget]} on={widgets[widget]} onToggle={(on) => setWidget(widget, on)} />
         ))}
+      </Group>
+      <Group footer="Speed, gear, lamps, the next turn and your music on the truck’s own instrument cluster (Scania S and R with Smart Dash). Off, the truck’s own shows.">
+        <SwitchRow label="TruckPlay instrument cluster" on={cluster} onToggle={setCluster} />
+        {cluster && <NavRow label="Theme" value={CLUSTER_THEMES[clusterTheme]} onOpen={() => open('clusterThemes')} />}
+        {cluster && <SwitchRow label="Notifications" on={clusterNotices} onToggle={setClusterNotices} />}
+        {cluster && <SwitchRow label="Blind spot warnings" on={clusterBlind} onToggle={setClusterBlind} />}
+      </Group>
+      {cluster && (
+        <Group header="Cluster view" footer="Its own key switches between them too: Alt+7, unless you chose another in the TruckPlay window.">
+          {CLUSTER_VIEWS.map((view) => (
+            <CheckRow key={view} label={CLUSTER_VIEW_NAMES[view]} on={clusterView === view} onPick={() => setClusterView(view)} />
+          ))}
+        </Group>
+      )}
+      {cluster && (
+        <Group header="Cluster color">
+          {CLUSTER_COLORS.map((color) => (
+            <CheckRow
+              key={color}
+              label={color === 'auto' ? 'The theme’s own' : color[0].toUpperCase() + color.slice(1)}
+              on={clusterColor === color}
+              onPick={() => setClusterColor(color)}
+            />
+          ))}
+        </Group>
+      )}
+      <Group header="Units" footer="For the whole screen and the instrument cluster. Automatic is what the game itself is set to.">
+        {UNITS.map(([id, label]) => (
+          <CheckRow key={id} label={label} on={units === id} onPick={() => setUnits(id)} />
+        ))}
+      </Group>
+      <Group footer="The map fills the Dashboard, with the next turn and your music small over it. Off, they stand beside it.">
+        <SwitchRow label="Large map" on={mapLarge} onToggle={setMapLarge} />
       </Group>
       <Group footer={text.settings.mapWhileDrivingFooter}>
         <SwitchRow label={text.settings.mapWhileDriving} on={mapGrows} onToggle={setMapGrows} />
@@ -858,6 +954,46 @@ function NavRow({ value, onOpen, ...start }: RowLabel & { value?: string; onOpen
         <ChevronGlyph />
       </span>
     </button>
+  )
+}
+
+/** A row with a percentage, made smaller and larger by a button either side of it; pressed itself, 100% again. */
+function StepRow({
+  steps,
+  value,
+  onChange,
+  label,
+}: {
+  steps: readonly number[]
+  value: number
+  onChange: (value: number) => void
+  label: string
+}) {
+  const step = (way: 1 | -1, name: string, sign: string) => {
+    const next = nextStep(steps, value, way)
+    return (
+      <button
+        type="button"
+        className="settings-step"
+        aria-label={`${label}: ${name}`}
+        disabled={next === null}
+        onClick={() => next !== null && onChange(next)}
+      >
+        {sign}
+      </button>
+    )
+  }
+  return (
+    <div className="settings-row" role="group" aria-label={label}>
+      <RowStart label={label} />
+      <span className="settings-steps">
+        {step(-1, 'smaller', '−')}
+        <button type="button" className="settings-step-value" onClick={() => onChange(100)}>
+          {value}%
+        </button>
+        {step(1, 'larger', '+')}
+      </span>
+    </div>
   )
 }
 

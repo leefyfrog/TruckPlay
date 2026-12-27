@@ -12,7 +12,8 @@
 //! country's road the nearest's within `SEARCH_RINGS` (worked out here, once: the page only looks its square
 //! up).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use crate::fast::HashMap;
 
 use crate::files::{FileError, GameFiles};
 use crate::sector::Node;
@@ -58,7 +59,7 @@ fn countries_of(node: &Node) -> [u8; 2] {
 /// The grid from the map's nodes: each square the country most of its nodes' roads are in, else the nearest
 /// such square's within `SEARCH_RINGS`; the roads' squares and that far around them.
 pub fn grid<'a>(nodes: impl IntoIterator<Item = &'a Node>) -> Countries {
-    let mut votes: HashMap<(i32, i32), HashMap<u8, u32>> = HashMap::new();
+    let mut votes: HashMap<(i32, i32), HashMap<u8, u32>> = HashMap::default();
     for node in nodes {
         let cell = ((node.position[0] / CELL).floor() as i32, (node.position[2] / CELL).floor() as i32);
         for country in countries_of(node) {
@@ -312,7 +313,7 @@ mod tests {
                 let inside =
                     |n: &&Node| (x..x + CELL).contains(&n.position[0]) && (z..z + CELL).contains(&n.position[2]);
                 let own: Vec<&Node> = nodes.iter().filter(inside).collect();
-                let mut counts: HashMap<u8, u32> = HashMap::new();
+                let mut counts: HashMap<u8, u32> = HashMap::default();
                 for n in own {
                     for country in countries_of(n).into_iter().filter(|&c| c != 0) {
                         *counts.entry(country).or_default() += 1;

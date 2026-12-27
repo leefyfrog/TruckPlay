@@ -35,7 +35,7 @@ use crate::hooks::{guarded, hook, vtable_entry};
 use crate::{bridge, log, screens};
 
 // vtable slots (IUnknown = 0..2), shared with the probe
-use westplay_shared::probe::{
+use truckplay_shared::probe::{
     VTBL_CONTEXT_OM_SET_RENDER_TARGETS, VTBL_CONTEXT_OM_SET_RENDER_TARGETS_AND_UAVS,
     VTBL_CONTEXT_PS_SET_SHADER_RESOURCES, VTBL_DEVICE_CREATE_SHADER_RESOURCE_VIEW, VTBL_DEVICE_CREATE_TEXTURE2D,
     VTBL_SWAPCHAIN_PRESENT, VTBL_SWAPCHAIN1_PRESENT1,
@@ -91,6 +91,9 @@ const HOOKED_AGAIN_MOST: u32 = 3;
 /// How many game frames (the telemetry's) without one through `Present` before the hooks are looked at.
 const FRAMES_WITHOUT_PRESENT: u64 = 60;
 static GAME_FRAMES: AtomicU64 = AtomicU64::new(0);
+/// Game frames run with none ever presented, and how many say the game doesn't draw with DirectX 11.
+static UNSEEN: AtomicU64 = AtomicU64::new(0);
+const UNSEEN_FRAMES: u64 = 600;
 static PRESENT_FRAME_SEEN: AtomicU64 = AtomicU64::new(0);
 static ORIG_OM_SET_RENDER_TARGETS: AtomicUsize = AtomicUsize::new(0);
 static ORIG_OM_SET_RENDER_TARGETS_AND_UAVS: AtomicUsize = AtomicUsize::new(0);
@@ -138,10 +141,10 @@ pub unsafe fn install() -> Result<(), String> {
     // SAFETY: the functions are d3d11.dll's and dxgi.dll's own (`dummy_functions`), hooked with detours of their
     // exact signatures (below).
     unsafe {
-        // Found outside the game by the probe (westplay_shared::probe): a throwaway swap chain made inside it broke
+        // Found outside the game by the probe (truckplay_shared::probe): a throwaway swap chain made inside it broke
         // OptiScaler and the Steam overlay, the game crashing on its first frame. Without the probe (not installed
         // beside the plugin, or it couldn't say), as before: one made here.
-        let functions = match probed_functions() {
+        let functions = match found_functions() {
             Ok(functions) => {
                 log!("the functions to hook found by the probe, outside the game");
                 functions
@@ -298,6 +301,16 @@ pub fn keep_present_hooked() {
     if game_frames < FRAMES_WITHOUT_PRESENT {
         return;
     }
+    // Not one frame since the game began to run its world: it draws with OpenGL or DirectX 12, whose frames never come
+    // through here. Said for the app, once it's been long enough to be sure.
+    if presented == 0 && UNSEEN.fetch_add(game_frames, Ordering::Relaxed) + game_frames >= UNSEEN_FRAMES
+        && let Some(bridge) = bridge::get()
+        && bridge.plugin.unseen.swap(1, Ordering::AcqRel) == 0
+    {
+        log!("the game runs, but no frame of it has come through DirectX 11: it draws with something else");
+        // Or what's kept of the functions is wrong here: found anew at the next start.
+        truckplay_shared::probe::forget();
+    }
     GAME_FRAMES.store(0, Ordering::Relaxed);
     guarded(|| {
         for code in PRESENT_CODE.lock().unwrap_or_else(|e| e.into_inner()).iter_mut() {
@@ -342,69 +355,59 @@ struct DummyFunctions {
     swapchain_vtable: usize,
 }
 
-/// How long the probe may take to say where the functions are (it makes a device: well under a second).
-const PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Where the functions to hook are, being found while the plugin does the rest of its start ([`look_for_functions`]).
+static LOOKING: Mutex<Option<std::thread::JoinHandle<Result<DummyFunctions, String>>>> = Mutex::new(None);
+
+/// Starts looking for the functions to hook, on a thread of its own: [`install`] takes what it found.
+pub fn look_for_functions() {
+    let looking = std::thread::Builder::new().name("truckplay-probe".into()).spawn(probed_functions);
+    *LOOKING.lock().unwrap_or_else(|e| e.into_inner()) = looking.ok();
+}
+
+/// The functions [`look_for_functions`] found, waited for; found here if it wasn't asked.
+fn found_functions() -> Result<DummyFunctions, String> {
+    let looking = LOOKING.lock().unwrap_or_else(|e| e.into_inner()).take();
+    match looking {
+        Some(looking) => looking.join().unwrap_or_else(|_| Err("looking for them panicked".into())),
+        None => probed_functions(),
+    }
+}
 
 /// The functions to hook, as the probe beside the plugin found them in its own process, each resolved in the game's
-/// copy of its DLL (the same file: `westplay_shared::probe::resolve`).
+/// copy of its DLL (the same file: `truckplay_shared::probe::resolve`): as kept from the last time it ran, if they're
+/// still there, else it's run now.
 fn probed_functions() -> Result<DummyFunctions, String> {
-    use westplay_shared::probe;
+    use truckplay_shared::probe;
+    let started = std::time::Instant::now();
+    let took = || started.elapsed().as_secs_f64() * 1000.0;
+    if let Some(kept) = probe::kept() {
+        match resolved(&kept) {
+            Ok(functions) => {
+                log!("probe: as it found them before, in {:.0} ms", took());
+                return Ok(functions);
+            }
+            Err(why) => log!("probe: what it found before isn't there any more ({why})"),
+        }
+    }
     let plugin = probe::locate(probed_functions as *const () as usize).ok_or("the plugin's own file not found")?;
     let path = std::path::Path::new(&plugin.module).with_file_name(probe::FILE_NAME);
     if !path.is_file() {
         return Err(format!("no {} beside the plugin", probe::FILE_NAME));
     }
-    probe_at(&path)
+    let output = probe::run(&path)?;
+    let functions = resolved(&probe::parse(&output)?)?;
+    probe::keep(&output);
+    log!("probe: run, in {:.0} ms", took());
+    Ok(functions)
 }
 
-/// The functions to hook, as the probe at `path` finds them, resolved here.
-fn probe_at(path: &std::path::Path) -> Result<DummyFunctions, String> {
-    use std::io::Read;
-    use std::os::windows::process::CommandExt;
-    use westplay_shared::probe;
-    /// No console window for it (Windows' `CREATE_NO_WINDOW`).
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut child = std::process::Command::new(path)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|e| format!("it couldn't start: {e}"))?;
-    let mut stdout = child.stdout.take().ok_or("no output")?;
-    let reading = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = stdout.read_to_string(&mut text);
-        text
-    });
-    let started = std::time::Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < PROBE_WAIT => std::thread::sleep(std::time::Duration::from_millis(10)),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("it took over {} s", PROBE_WAIT.as_secs()));
-            }
-            Err(e) => return Err(format!("it couldn't be waited for: {e}")),
-        }
-    };
-    let output = reading.join().unwrap_or_default();
-    if !status.success() {
-        let mut why = String::new();
-        if let Some(mut stderr) = child.stderr.take() {
-            let _ = stderr.read_to_string(&mut why);
-        }
-        return Err(format!("it ended with {status}: {}", why.trim()));
-    }
-    let found = probe::parse(&output)?;
-    let at = |name: &str| probe::resolve(&found[name]).map_err(|why| format!("{name}: {why}"));
+/// The functions the probe `found`, resolved here.
+fn resolved(found: &HashMap<String, truckplay_shared::probe::Located>) -> Result<DummyFunctions, String> {
+    let at = |name: &str| truckplay_shared::probe::resolve(&found[name]).map_err(|why| format!("{name}: {why}"));
     log!(
-        "probe: dxgi.dll's Present at +{:#x}, its swap chain vtable at +{:#x}, in {:.0} ms",
+        "probe: dxgi.dll's Present at +{:#x}, its swap chain vtable at +{:#x}",
         found["present"].offset,
         found["swapchain_vtable"].offset,
-        started.elapsed().as_secs_f64() * 1000.0
     );
     Ok(DummyFunctions {
         create_texture2d: at("create_texture2d")?,
@@ -430,7 +433,7 @@ unsafe fn dummy_functions() -> Result<DummyFunctions, String> {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             w!("STATIC"),
-            w!("westplay-dummy"),
+            w!("truckplay-dummy"),
             WS_OVERLAPPEDWINDOW,
             0,
             0,
@@ -564,7 +567,9 @@ unsafe extern "system" fn ps_set_shader_resources_hook(
     // the trampoline was stored before the hooks were switched on (`install`, then `enable_all`), so it's
     // the original function, called with the game's arguments as they came.
     unsafe {
-        guarded(|| screens::on_set_shader_resources(this, count, views));
+        if screens::may_be_ours(count, views) {
+            guarded(|| screens::on_set_shader_resources(this, count, views));
+        }
         let original: PSSetShaderResourcesFn =
             std::mem::transmute(ORIG_PS_SET_SHADER_RESOURCES.load(Ordering::Acquire));
         original(this, start_slot, count, views)
@@ -583,7 +588,9 @@ unsafe extern "system" fn om_set_render_targets_hook(
     // the trampoline was stored before the hooks were switched on (`install`, then `enable_all`), so it's
     // the original function, called with the game's arguments as they came.
     unsafe {
-        guarded(|| screens::on_set_render_targets(count, views));
+        if !screens::known_target(count, views) {
+            guarded(|| screens::on_set_render_targets(count, views));
+        }
         let original: OMSetRenderTargetsFn = std::mem::transmute(ORIG_OM_SET_RENDER_TARGETS.load(Ordering::Acquire));
         original(this, count, views, depth_stencil)
     }
@@ -607,7 +614,7 @@ unsafe extern "system" fn om_set_render_targets_and_uavs_hook(
     // the original function, called with the game's arguments as they came.
     unsafe {
         // D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL leaves the current targets bound.
-        if rtv_count != u32::MAX {
+        if rtv_count != u32::MAX && !screens::known_target(rtv_count, views) {
             guarded(|| screens::on_set_render_targets(rtv_count, views));
         }
         let original: OMSetRenderTargetsAndUavsFn =
@@ -632,6 +639,30 @@ const PRESENT_DEPTH_SAID_MOST: u32 = 8;
 /// loaded, the swap chain smaller than the screen) crashed with their stack used up on entering it.
 struct PresentDepth {
     outermost: bool,
+    depth: u32,
+}
+
+/// Deeper than this, two hooks on `Present` are calling each other round: another program's overlay (Discord's) whose
+/// way on leads into ours, as ours leads into its. No real chain of layers comes near it.
+const ROUND_AND_ROUND: u32 = 24;
+
+/// Where a `Present` goes on to at `depth`, to end such a round before the game's stack runs out.
+#[derive(Debug, PartialEq, Eq)]
+enum WayOn {
+    /// Through the hook's own original, as ever.
+    Original,
+    /// Straight to the function's own code (its trampoline), past whatever sits over it: the frame's shown.
+    Code,
+    /// Nowhere: even that leads round. The frame isn't shown; the game goes on.
+    Nowhere,
+}
+
+fn way_on(depth: u32) -> WayOn {
+    match depth {
+        0..=ROUND_AND_ROUND => WayOn::Original,
+        d if d <= ROUND_AND_ROUND * 2 => WayOn::Code,
+        _ => WayOn::Nowhere,
+    }
 }
 
 impl PresentDepth {
@@ -650,7 +681,7 @@ impl PresentDepth {
                 )
             });
         }
-        PresentDepth { outermost: depth == 1 }
+        PresentDepth { outermost: depth == 1, depth }
     }
 }
 
@@ -673,7 +704,12 @@ unsafe fn present_through(this: *mut c_void, sync_interval: u32, flags: u32, ori
         if depth.outermost {
             guarded(|| on_present(this));
         }
-        let original: PresentFn = std::mem::transmute(original.load(Ordering::Acquire));
+        let original = match (way_on(depth.depth), ORIG_PRESENT_CODE.load(Ordering::Acquire)) {
+            (WayOn::Original, _) | (WayOn::Code, 0) => original.load(Ordering::Acquire),
+            (WayOn::Code, code) => code,
+            (WayOn::Nowhere, _) => return HRESULT(0),
+        };
+        let original: PresentFn = std::mem::transmute(original);
         original(this, sync_interval, flags)
     }
 }
@@ -695,7 +731,12 @@ unsafe fn present1_through(
         if depth.outermost {
             guarded(|| on_present(this));
         }
-        let original: Present1Fn = std::mem::transmute(original.load(Ordering::Acquire));
+        let original = match (way_on(depth.depth), ORIG_PRESENT1_CODE.load(Ordering::Acquire)) {
+            (WayOn::Original, _) | (WayOn::Code, 0) => original.load(Ordering::Acquire),
+            (WayOn::Code, code) => code,
+            (WayOn::Nowhere, _) => return HRESULT(0),
+        };
+        let original: Present1Fn = std::mem::transmute(original);
         original(this, sync_interval, flags, params)
     }
 }
@@ -763,10 +804,11 @@ fn record_texture(desc: &D3D11_TEXTURE2D_DESC, initial_data: bool) {
         None => {
             textures.insert(key, TexStat { count: 1, first_frame: frame, last_frame: frame });
             drop(textures);
+            // Written again for a new kind alone, not for each count: the game makes textures all the time.
+            TEXTURES_DIRTY.store(true, Ordering::Relaxed);
             log!("new texture kind @frame {frame}: {}", describe(&key));
         }
     }
-    TEXTURES_DIRTY.store(true, Ordering::Relaxed);
 }
 
 /// # Safety
@@ -801,7 +843,7 @@ unsafe fn on_present(swapchain: *mut c_void) {
 
 /// The game's window as it is now, logged when it changes: exclusive fullscreen, borderless (a window covering
 /// its monitor), or a window; and whether it's in the background (another window in front). Windows composes
-/// WestPlay's hidden screen differently in each, so a log of a slow or frozen screen says which it was.
+/// TruckPlay's hidden screen differently in each, so a log of a slow or frozen screen says which it was.
 ///
 /// # Safety
 /// As [`on_present`].
@@ -833,7 +875,7 @@ unsafe fn log_window_mode(swapchain: *mut c_void) {
 }
 
 /// Whether the game's window shows: shown and not minimised, in front or not (Lossless Scaling's window is in
-/// front of the game it scales: owner 2026-10-28, whenever the game shows, WestPlay works). Not yet known: no.
+/// front of the game it scales: owner 2026-10-28, whenever the game shows, TruckPlay works). Not yet known: no.
 pub fn game_shown() -> bool {
     let window = HWND(GAME_WINDOW.load(Ordering::Relaxed) as *mut c_void);
     // SAFETY: plain queries about a window handle (one gone answers no).
@@ -902,7 +944,7 @@ unsafe fn publish_adapter(device: &ID3D11Device) {
         let plugin = &bridge.plugin;
         plugin.adapter_luid_low.store(desc.AdapterLuid.LowPart, Ordering::Relaxed);
         plugin.adapter_luid_high.store(desc.AdapterLuid.HighPart, Ordering::Relaxed);
-        plugin.game.store(westplay_shared::game_number(crate::game_id()), Ordering::Relaxed);
+        plugin.game.store(truckplay_shared::game_number(crate::game_id()), Ordering::Relaxed);
         plugin.pid.store(std::process::id(), Ordering::Release);
         let name = String::from_utf16_lossy(&desc.Description);
         log!(
@@ -958,13 +1000,21 @@ mod tests {
     /// The probe's functions, found in its own process and resolved here, are exactly a throwaway device's made
     /// here (in a process with nothing hooking its DirectX, both are Windows' own).
     #[test]
-    #[ignore = "runs the probe: build it first (cargo build -p westplay-probe)"]
+    fn hooks_calling_each_other_round_end_before_the_stack_does() {
+        // The vtable's hook, the code's, and a layer or two calling back: as ever.
+        assert!((1..=8).all(|depth| way_on(depth) == WayOn::Original));
+        assert_eq!(way_on(ROUND_AND_ROUND + 1), WayOn::Code);
+        assert_eq!(way_on(ROUND_AND_ROUND * 2 + 1), WayOn::Nowhere);
+    }
+
+    #[test]
+    #[ignore = "runs the probe: build it first (cargo build -p truckplay-probe)"]
     fn the_probe_finds_what_a_throwaway_device_here_has() {
         let probe = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/debug")
-            .join(westplay_shared::probe::FILE_NAME);
-        assert!(probe.is_file(), "no probe at {}: cargo build -p westplay-probe", probe.display());
-        let probed = probe_at(&probe).unwrap();
+            .join(truckplay_shared::probe::FILE_NAME);
+        assert!(probe.is_file(), "no probe at {}: cargo build -p truckplay-probe", probe.display());
+        let probed = resolved(&truckplay_shared::probe::parse(&truckplay_shared::probe::run_at(&probe).unwrap()).unwrap()).unwrap();
         // SAFETY: a throwaway device of this test's, as the plugin made one in the game before the probe.
         let here = unsafe { dummy_functions() }.unwrap();
         assert_eq!(probed.create_texture2d, here.create_texture2d);
@@ -976,7 +1026,7 @@ mod tests {
         assert_eq!(probed.present1, here.present1);
         assert_eq!(probed.swapchain_vtable, here.swapchain_vtable);
         // No probe there: why, not a guess.
-        assert!(probe_at(std::path::Path::new("no-such-probe.exe")).unwrap_err().contains("couldn't start"));
+        assert!(truckplay_shared::probe::run_at(std::path::Path::new("no-such-probe.exe")).unwrap_err().contains("couldn't start"));
     }
 
     /// A swap chain of the throwaway kind and the game's (flip model) share one vtable, in dxgi.dll's image; its
@@ -1003,7 +1053,7 @@ mod tests {
                 let hwnd = CreateWindowExW(
                     WINDOW_EX_STYLE(0),
                     w!("STATIC"),
-                    w!("westplay-test"),
+                    w!("truckplay-test"),
                     WS_OVERLAPPEDWINDOW,
                     0,
                     0,
@@ -1229,7 +1279,7 @@ mod tests {
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 w!("STATIC"),
-                w!("westplay-test"),
+                w!("truckplay-test"),
                 WS_OVERLAPPEDWINDOW,
                 0,
                 0,
@@ -1275,7 +1325,7 @@ mod tests {
         }
     }
 
-    /// With the Steam overlay's hook on `Present` before ours (a player's, 2026-11-11: WestPlay hooking later, its probe
+    /// With the Steam overlay's hook on `Present` before ours (a player's, 2026-11-11: TruckPlay hooking later, its probe
     /// slow) and the overlay seeing another swap chain after (Trucky's app connecting), or with ours first and the
     /// overlay's after (the owner's): each frame passes through the overlay's hook and ours once, and on into dxgi's.
     /// Ours in the vtable on top of the overlay's in the code had the overlay's one original go into ours and ours into
@@ -1400,7 +1450,7 @@ mod tests {
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 w!("STATIC"),
-                w!("westplay-test"),
+                w!("truckplay-test"),
                 WS_OVERLAPPEDWINDOW,
                 0,
                 0,

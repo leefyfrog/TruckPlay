@@ -1,4 +1,4 @@
-//! Bridge between the game plugin (`westplay.dll`, inside ETS2/ATS) and the WestPlay app.
+//! Bridge between the game plugin (`truckplay.dll`, inside ETS2/ATS) and the TruckPlay app.
 //!
 //! - **Frames** travel through a shared D3D11 texture created by the app and opened by the plugin by
 //!   name ([`frame_texture_name`]). Its keyed mutex is used as a plain lock (both sides use
@@ -27,17 +27,17 @@ use windows::core::HSTRING;
 /// bridge is laid out as whichever opened it first; one of another version, still held by a game or an app,
 /// would keep its layout until both are gone). [`BridgeMapping::matches`] still guards it.
 pub fn bridge_name() -> String {
-    format!("Local\\WestPlay.Bridge.v{BRIDGE_VERSION}")
+    format!("Local\\TruckPlay.Bridge.v{BRIDGE_VERSION}")
 }
 pub const BRIDGE_MAGIC: u32 = u32::from_le_bytes(*b"WPB7");
-pub const BRIDGE_VERSION: u32 = 29;
+pub const BRIDGE_VERSION: u32 = 35;
 
-/// Size of the app's frames, and the base size of the screen textures in the mod (`westplay_setup::game_mod`
+/// Size of the app's frames, and the base size of the screen textures in the mod (`truckplay_setup::game_mod`
 /// builds them from these).
 pub const SCREEN_WIDTH: u32 = 1280;
 pub const SCREEN_HEIGHT: u32 = 720;
 
-/// One kind of in-cabin screen: the GPS UI scripts the mod patches for it (none for WestPlay's tablet, whose
+/// One kind of in-cabin screen: the GPS UI scripts the mod patches for it (none for TruckPlay's tablet, whose
 /// model shows the texture itself). See `screen_layouts.txt`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScreenLayout {
@@ -63,11 +63,11 @@ pub fn screen_layouts() -> &'static [ScreenLayout] {
     &LAYOUTS
 }
 
-/// The height WestPlay's page is laid out at on the layout at `index` (in [`screen_layouts`]), its width
+/// The height TruckPlay's page is laid out at on the layout at `index` (in [`screen_layouts`]), its width
 /// [`SCREEN_WIDTH`]: the frame's own, but where the game shows the frame in another shape. The stock screen
-/// (`generic`, WestPlay's only in the Scania S and R's 7" display) shows it on a display of 1.615:1 (its model's
+/// (`generic`, TruckPlay's only in the Scania S and R's 7" display) shows it on a display of 1.615:1 (its model's
 /// screen piece: PLAN.md section C), stretching 16:9 to that: laid out at 1280 x 793, of that shape, and
-/// squeezed into the frame by the app, the page shows as laid out (owner 2026-10-21). WestPlay's tablet, an iPad
+/// squeezed into the frame by the app, the page shows as laid out (owner 2026-10-21). TruckPlay's tablet, an iPad
 /// Air 5 (owner 2026-10-27), shows the frame's 720 rows whole on its glass, 23.16 x 16.25 cm (1.425:1, its
 /// model's: crates/setup tablet.rs): laid out at 1280 x 898. Oyuncuyusbis' coaches' Gps parts each its own shape, the
 /// bus's glass ([`glass`], [`page_place`]); here the Setra S 516 HD/2's and the Travego's tablet's, for a bus not
@@ -117,7 +117,7 @@ pub fn page_place(index: usize, truck_id: &str) -> PagePlace {
     }
 }
 
-/// A screen's glass on a part whose script WestPlay's image covers whole: the part of the image it shows (fractions
+/// A screen's glass on a part whose script TruckPlay's image covers whole: the part of the image it shows (fractions
 /// of it, from its left and its top) and its size (centimetres, from its model's screen piece: its corners and their
 /// texture coordinates, `examples/cab_model` CAB_VERTS; the texture's rows counted from its bottom).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -156,7 +156,7 @@ const OB_TABLET: Glass =
     Glass { left: 0.0214, right: 0.9786, top: 0.0214, bottom: 0.9786, width_cm: 20.12, height_cm: 12.21 };
 
 /// The bus whose Gps part draws the game's toy GPS (`ob-gps`), and its part's glass (2026-11-16): the Setra S 531 DT's
-/// "GPS" (`gpskons`; its unnamed `ustgps`, a strip 2.3 m long across the windscreen, isn't WestPlay's), and the MAN
+/// "GPS" (`gpskons`; its unnamed `ustgps`, a strip 2.3 m long across the windscreen, isn't TruckPlay's), and the MAN
 /// Lion's Coach's the game's portable navigator in its dashboard set (`toyglass/gps.dlc_toys.pmd`; its corners round).
 const OB_GPS_GLASS: &[(&str, Glass)] = &[
     ("setra516hd", OB_TABLET),
@@ -171,7 +171,7 @@ const OB_GPS_GLASS: &[(&str, Glass)] = &[
     ),
 ];
 
-/// The glass of the screen at layout `index` in the truck `truck_id`, where WestPlay's image covers its part's
+/// The glass of the screen at layout `index` in the truck `truck_id`, where TruckPlay's image covers its part's
 /// script whole and each truck's part shows its own part of it: Oyuncuyusbis' coaches' Gps parts (`ob-gps`).
 pub fn glass(index: usize, truck_id: &str) -> Option<Glass> {
     if screen_layouts().get(index)?.id != "ob-gps" {
@@ -181,7 +181,7 @@ pub fn glass(index: usize, truck_id: &str) -> Option<Glass> {
     OB_GPS_GLASS.iter().find(|(id, _)| *id == model).map(|(_, glass)| *glass)
 }
 
-/// WestPlay's tablet's layout: a dashboard toy any truck can have (WestPlay shows on it in every truck), its
+/// TruckPlay's tablet's layout: a dashboard toy any truck can have (TruckPlay shows on it in every truck), its
 /// model showing the layout's texture itself.
 pub const TABLET: &str = "tablet";
 
@@ -190,17 +190,17 @@ pub fn tablet_layout() -> usize {
     screen_layouts().iter().position(|layout| layout.id == TABLET).expect("screen_layouts.txt has the tablet")
 }
 
-/// WestPlay's screens mod for the game `game_id` (the SDK's: `eut2`, `ats`), in WestPlay's own folder in Documents,
+/// TruckPlay's screens mod for the game `game_id` (the SDK's: `eut2`, `ats`), in TruckPlay's own folder in Documents,
 /// which the plugin mounts into that game: each game's own, built from its files (ETS2's named as it was before
 /// ATS).
 pub fn mod_file(game_id: &str) -> &'static str {
     match game_id {
-        "ats" => "westplay_ats.scs",
-        _ => "westplay.scs",
+        "ats" => "truckplay_ats.scs",
+        _ => "truckplay.scs",
     }
 }
 
-/// The file in WestPlay's own folder, beside the game `game_id`'s mod ([`mod_file`]), of the vehicles WestPlay's
+/// The file in TruckPlay's own folder, beside the game `game_id`'s mod ([`mod_file`]), of the vehicles TruckPlay's
 /// tablet shows nothing in there (owner 2026-10-26: the tablet a hookup any vehicle's dashboard set takes, so blank
 /// where it mustn't show): their ids' hashes ([`cityhash::city_hash64`]), each in hex on a line of its own. Written
 /// by setup with the mod, read by the plugin as the truck changes.
@@ -244,22 +244,46 @@ pub fn screen_layout_for_texture(width: u32, height: u32) -> Option<usize> {
 
 /// The cab's mark: a fully transparent texture the mod adds to the dashboard scripts of every truck the tablet goes
 /// in. The game draws a dashboard's script every frame the camera is in the cab, wherever the player looks, and
-/// never from outside, as it draws the GPS screens' (whose WestPlay screen tells the camera in the cab): the tablet
+/// never from outside, as it draws the GPS screens' (whose TruckPlay screen tells the camera in the cab): the tablet
 /// is drawn with the cab's models, left out as the player looks away from it (owner 2026-10-25: the music muffled
 /// as the head turned in the interior). Its size, no screen layout's texture's.
 pub const CAB_MARK_WIDTH: u32 = SCREEN_WIDTH;
 pub const CAB_MARK_HEIGHT: u32 = 1;
 
+/// The instrument cluster's texture: TruckPlay's own over all of a truck's dashboard display (the Scania S and R's Smart
+/// Dash: crates/setup `cluster`). Its size, none of the others'. The picture is stretched over the display, drawn for its
+/// shape.
+pub const CLUSTER_WIDTH: u32 = 1024;
+pub const CLUSTER_HEIGHT: u32 = 480;
+
+/// The blind spots' marks: fully transparent textures in the dashboard's script, which the game draws only while its own
+/// sensor sees a vehicle in that blind spot. The one on the driver's own side, and the other. Their sizes, none of the
+/// others'.
+pub const BLIND_MARK_WIDTH: u32 = SCREEN_WIDTH;
+pub const BLIND_MARK_HEIGHTS: [u32; 2] = [3, 4];
+/// How lately (game frames) a blind spot's mark was drawn for a vehicle to count as there.
+pub const BLIND_SHOWN_FRAMES: u64 = 10;
+
+/// Whether a vehicle is in a blind spot at game frame `heartbeat`: its mark last drawn in `blind_frame` (0: never).
+pub fn blind_spot_taken(blind_frame: u64, heartbeat: u64) -> bool {
+    blind_frame != 0 && heartbeat.saturating_sub(blind_frame) <= BLIND_SHOWN_FRAMES
+}
+
+/// Name of the instrument cluster's shared texture ([`frame_texture_name`]).
+pub fn cluster_texture_name(generation: u32) -> String {
+    format!("Local\\TruckPlay.Cluster.v1.{generation}")
+}
+
 /// The parking camera's mark: a fully transparent texture the mod adds to the parking camera of the GPS scripts that
-/// have one (the Coaches DLC's coaches), drawn only while the game shows the camera, over WestPlay's screen (owner
+/// have one (the Coaches DLC's coaches), drawn only while the game shows the camera, over TruckPlay's screen (owner
 /// 2026-11-13: the screen under it takes no clicks then). Its size, neither a screen layout's nor the cab's mark's.
 pub const PARKING_MARK_WIDTH: u32 = SCREEN_WIDTH;
 pub const PARKING_MARK_HEIGHT: u32 = 2;
 /// How lately (game frames) the parking camera's mark was drawn for the camera to count as shown (as a screen of
-/// WestPlay's counts as drawn lately in the plugin): half a second at 60 frames a second.
+/// TruckPlay's counts as drawn lately in the plugin): half a second at 60 frames a second.
 pub const PARKING_SHOWN_FRAMES: u64 = 30;
 
-/// Whether the parking camera covers WestPlay's screen at game frame `heartbeat`: its mark drawn in frame
+/// Whether the parking camera covers TruckPlay's screen at game frame `heartbeat`: its mark drawn in frame
 /// `parking_frame` (0: never), at most [`PARKING_SHOWN_FRAMES`] before.
 pub fn parking_camera_shown(parking_frame: u64, heartbeat: u64) -> bool {
     parking_frame != 0 && heartbeat.saturating_sub(parking_frame) <= PARKING_SHOWN_FRAMES
@@ -279,24 +303,24 @@ pub fn game_number(game_id: &str) -> u32 {
     }
 }
 
-/// [`PluginBlock::truck_supported`]: a screen of WestPlay's drawn in the player's truck.
+/// [`PluginBlock::truck_supported`]: a screen of TruckPlay's drawn in the player's truck.
 pub const TRUCK_SUPPORTED: u32 = 1;
-/// [`PluginBlock::truck_supported`]: the truck's screen isn't WestPlay's (one other trucks share, WestPlay's only in
-/// some), or its cab is drawn with the electrics on and no screen of WestPlay's layouts at all (a mod truck's own).
+/// [`PluginBlock::truck_supported`]: the truck's screen isn't TruckPlay's (one other trucks share, TruckPlay's only in
+/// some), or its cab is drawn with the electrics on and no screen of TruckPlay's layouts at all (a mod truck's own).
 pub const TRUCK_UNSUPPORTED: u32 = 2;
 
-/// The trucks WestPlay shows in on a layout that trucks it doesn't support share (SDK model ids, without the
+/// The trucks TruckPlay shows in on a layout that trucks it doesn't support share (SDK model ids, without the
 /// `vehicle.` prefix): most trucks' interiors name the stock GPS screen (`generic`, `ui/gps.sii`), and of
-/// those only the Scania S and R's and the S BEV's (the S's 7" display) are WestPlay's. The other layouts are
+/// those only the Scania S and R's and the S BEV's (the S's 7" display) are TruckPlay's. The other layouts are
 /// their own trucks' scripts.
 const SHARED_LAYOUT_TRUCKS: &[(&str, &[&str])] = &[
     ("generic", &["scania.s_2016", "scania.r_2016", "scania.s_2024e"]),
-    // The game's toy GPS (Cabin Accessories), WestPlay's only on Oyuncuyusbis' coaches' Gps parts ([`OB_GPS_GLASS`]).
+    // The game's toy GPS (Cabin Accessories), TruckPlay's only on Oyuncuyusbis' coaches' Gps parts ([`OB_GPS_GLASS`]).
     ("ob-gps", &["setra516hd", "t16shd", "setradt531", "manlions"]),
 ];
 
-/// The buses' screens WestPlay is on (the Coaches DLC's own, the bus mods' Gps parts): in a bus the WestPlay tablet,
-/// once it's drawn, shows WestPlay instead of them (owner 2026-11-13: players find the buses' screens small; "all
+/// The buses' screens TruckPlay is on (the Coaches DLC's own, the bus mods' Gps parts): in a bus the TruckPlay tablet,
+/// once it's drawn, shows TruckPlay instead of them (owner 2026-11-13: players find the buses' screens small; "all
 /// buses, mod ones too").
 const BUS_LAYOUTS: &[&str] = &["ob-gps", "scania-touring", "man-lions-24"];
 
@@ -305,13 +329,13 @@ pub fn bus_layout(index: usize) -> bool {
     screen_layouts().get(index).is_some_and(|layout| BUS_LAYOUTS.contains(&layout.id))
 }
 
-/// The trucks WestPlay shows in on the layout `id`, if it's one other trucks share ([`SHARED_LAYOUT_TRUCKS`]); none
+/// The trucks TruckPlay shows in on the layout `id`, if it's one other trucks share ([`SHARED_LAYOUT_TRUCKS`]); none
 /// otherwise (a layout of its own trucks' scripts).
 pub fn layout_trucks(id: &str) -> &'static [&'static str] {
     SHARED_LAYOUT_TRUCKS.iter().find(|(layout, _)| *layout == id).map_or(&[], |(_, trucks)| *trucks)
 }
 
-/// Whether WestPlay shows on the layout at `index` (in [`screen_layouts`]) in the truck `truck_id` (the SDK's
+/// Whether TruckPlay shows on the layout at `index` (in [`screen_layouts`]) in the truck `truck_id` (the SDK's
 /// id, with or without its `vehicle.` prefix): every other truck keeps the game's own screen.
 pub fn screen_supported(index: usize, truck_id: &str) -> bool {
     let Some(layout) = screen_layouts().get(index) else { return false };
@@ -343,7 +367,7 @@ pub const FRAME_KEY: u64 = 0;
 
 /// Name of the shared frame texture. The generation changes whenever the app recreates the texture.
 pub fn frame_texture_name(generation: u32) -> String {
-    format!("Local\\WestPlay.Frame.v8.{generation}")
+    format!("Local\\TruckPlay.Frame.v8.{generation}")
 }
 
 #[repr(C)]
@@ -367,17 +391,19 @@ pub struct PluginBlock {
     /// LUID of the GPU the game renders on; the app must create its frame texture on the same adapter.
     pub adapter_luid_low: AtomicU32,
     pub adapter_luid_high: AtomicI32,
-    /// Layout of the most recently drawn WestPlay screen: its index in [`screen_layouts`] plus one, or 0
+    /// Layout of the most recently drawn TruckPlay screen: its index in [`screen_layouts`] plus one, or 0
     /// when none has been drawn yet.
     pub screen_layout: AtomicU32,
-    /// Game frame (`heartbeat` value) in which a WestPlay screen was last drawn.
+    /// Game frame (`heartbeat` value) in which a TruckPlay screen was last drawn.
     pub screen_frame: AtomicU64,
     /// Game frame in which the cab's mark ([`CAB_MARK_WIDTH`]) was last drawn: the camera in the cab then.
     pub cab_frame: AtomicU64,
+    /// 1 once the game has run a while with none of its frames seen: it doesn't draw with DirectX 11.
+    pub unseen: AtomicU32,
     /// Game frame in which the parking camera's mark ([`PARKING_MARK_WIDTH`]) was last drawn: the game's parking
-    /// camera over WestPlay's screen then (0: not since the game started).
+    /// camera over TruckPlay's screen then (0: not since the game started).
     pub parking_frame: AtomicU64,
-    /// Whether the truck the player is in is one WestPlay shows in, as the plugin last saw ([`TRUCK_SUPPORTED`],
+    /// Whether the truck the player is in is one TruckPlay shows in, as the plugin last saw ([`TRUCK_SUPPORTED`],
     /// [`TRUCK_UNSUPPORTED`]; 0: not known yet, since the truck changed).
     pub truck_supported: AtomicU32,
     pub telemetry: SeqLock<Telemetry>,
@@ -385,7 +411,11 @@ pub struct PluginBlock {
     pub truck: SeqLock<TruckInfo>,
     /// The player's job (`active` false when there is none).
     pub job: SeqLock<JobInfo>,
-    /// Mouse input for the WestPlay screen while the player holds the interaction key.
+    /// How the truck is (its damage, temperatures, tanks) and when its driver must rest.
+    pub vehicle: SeqLock<Vehicle>,
+    /// The last thing the game said happened (a delivery, a fine), and how many so far.
+    pub happened: SeqLock<Happened>,
+    /// Mouse input for the TruckPlay screen while the player holds the interaction key.
     pub pointer: PointerBlock,
     /// Under TruckersMP: the players around the player, from TruckersMP's SDK (the plugin's `truckersmp`).
     pub nearby: SeqLock<Nearby>,
@@ -394,6 +424,11 @@ pub struct PluginBlock {
     /// Each [`Keybind`]'s holds so far ([`KEYBIND_HOLD_MS`]: the volume keys held change the song), counted as
     /// its presses are. A held key's press isn't counted: it's a hold.
     pub keybind_holds: [AtomicU32; KEYBIND_COUNT],
+    /// Game frame in which the instrument cluster's texture ([`CLUSTER_WIDTH`]) was last drawn (0: never).
+    pub cluster_frame: AtomicU64,
+    /// Game frame in which each blind spot's mark ([`BLIND_MARK_HEIGHTS`]) was last drawn (0: never): the driver's side,
+    /// the other.
+    pub blind_frames: [AtomicU64; 2],
 }
 
 /// How long (ms) a volume key held is a hold, not a press (owner 2026-11-13: one second, it was two): Volume up's the
@@ -483,7 +518,7 @@ impl<const N: usize> KeyQueue<N> {
 /// Mouse input taken away from the game while the player holds the interaction key (written by the plugin).
 #[repr(C)]
 pub struct PointerBlock {
-    /// 1 while the interaction key is held: the game sees no mouse or keyboard input, WestPlay gets the mouse.
+    /// 1 while the interaction key is held: the game sees no mouse or keyboard input, TruckPlay gets the mouse.
     pub active: AtomicU32,
     /// Movement (DirectInput counts, x right, y down) and wheel since the app last took them: the plugin
     /// adds, the app swaps them with 0.
@@ -512,7 +547,7 @@ pub struct HostBlock {
     pub frame_height: AtomicU32,
     /// Incremented after each frame written to the shared texture.
     pub frame_seq: AtomicU64,
-    /// 1 while WestPlay should cover the truck's screen; 0 shows the game's original screen.
+    /// 1 while TruckPlay should cover the truck's screen; 0 shows the game's original screen.
     pub screen_enabled: AtomicU32,
     /// The key the player holds to use the screen (a Windows virtual-key code, from the app's settings);
     /// 0 until the app has set it, meaning [`DEFAULT_INTERACTION_KEY`].
@@ -521,9 +556,15 @@ pub struct HostBlock {
     pub interaction_toggle: AtomicU32,
     /// Each [`Keybind`]'s key ([`keybind_value`]): 0 until the app has set them, meaning none.
     pub keybinds: [AtomicU32; KEYBIND_COUNT],
+    /// The instrument cluster's shared texture ([`cluster_texture_name`]), as the screen's: its generation (0: none), and
+    /// one more after each picture written to it.
+    pub cluster_generation: AtomicU32,
+    pub cluster_seq: AtomicU64,
+    /// 1 while TruckPlay's cluster covers the truck's own; 0 shows the game's.
+    pub cluster_enabled: AtomicU32,
 }
 
-/// What WestPlay does from the game by a key of the player's choosing (the app's settings).
+/// What TruckPlay does from the game by a key of the player's choosing (the app's settings).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
 pub enum Keybind {
@@ -533,11 +574,22 @@ pub enum Keybind {
     /// The screen's brightness a step down and up (owner 2026-11-13: Alt+4 and Alt+5, shown as the volume is).
     BrightnessDown = 3,
     BrightnessUp = 4,
+    /// The voice assistant listens (the host's assistant.rs).
+    Assistant = 5,
+    /// The instrument cluster's next view.
+    ClusterView = 6,
 }
 
 impl Keybind {
-    pub const ALL: [Keybind; KEYBIND_COUNT] =
-        [Keybind::VolumeUp, Keybind::VolumeDown, Keybind::PlayPause, Keybind::BrightnessDown, Keybind::BrightnessUp];
+    pub const ALL: [Keybind; KEYBIND_COUNT] = [
+        Keybind::VolumeUp,
+        Keybind::VolumeDown,
+        Keybind::PlayPause,
+        Keybind::BrightnessDown,
+        Keybind::BrightnessUp,
+        Keybind::Assistant,
+        Keybind::ClusterView,
+    ];
 
     /// Whether it can be held ([`KEYBIND_HOLD_MS`]): the volume keys, whose press then counts as they're let go.
     pub fn holds(self) -> bool {
@@ -545,7 +597,7 @@ impl Keybind {
     }
 }
 
-pub const KEYBIND_COUNT: usize = 5;
+pub const KEYBIND_COUNT: usize = 7;
 
 /// A keybind as the bridge carries it: its key's virtual-key code, and whether it's pressed while holding the
 /// interaction key (using the screen) rather than alone.
@@ -559,7 +611,7 @@ pub fn keybind_of(value: u32) -> Option<(u32, bool)> {
     (key != 0).then_some((key, value & (1 << 16) != 0))
 }
 
-/// Typing on the player's own keyboard into the WestPlay text field selected: the app says which selection
+/// Typing on the player's own keyboard into the TruckPlay text field selected: the app says which selection
 /// (the page's), the plugin whether it types into it and what was typed. It types while the truck stands
 /// still, from a selection made then; once the truck moves the keys are the game's again until the player
 /// selects a field anew (W, the throttle, must never type a "w" at a red light).
@@ -652,7 +704,7 @@ pub enum RouteAction {
     Go = 2,
     /// No more waypoints: to a job's destination still, or no route at all.
     End = 3,
-    /// The route to the node through the waypoints `vias` (in order), as WestPlay planned it: the route the
+    /// The route to the node through the waypoints `vias` (in order), as TruckPlay planned it: the route the
     /// player picked, held by them. Not while on a job.
     Follow = 4,
 }
@@ -676,7 +728,7 @@ pub enum RouteAnswer {
     Full = -3,
     /// The game has no node with that uid.
     NoSuchNode = -2,
-    /// The game's code isn't the version WestPlay knows: nothing was done.
+    /// The game's code isn't the version TruckPlay knows: nothing was done.
     Unsupported = -1,
     /// The game's route wasn't as expected, or the request made no sense: nothing was done.
     Unexpected = -4,
@@ -821,6 +873,67 @@ pub struct JobInfo {
     pub income: u64,
 }
 
+/// How the truck is, from the SDK's own channels: what the cab's Truck app shows. Slow to change, so apart from the
+/// [`Telemetry`], which goes to the page many times a second.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct Vehicle {
+    /// Celsius.
+    pub water_temperature: f32,
+    pub oil_temperature: f32,
+    /// Pounds per square inch, as the SDK gives them.
+    pub oil_pressure: f32,
+    pub air_pressure: f32,
+    pub battery_voltage: f32,
+    /// Litres.
+    pub ad_blue: f32,
+    pub ad_blue_capacity: f32,
+    pub fuel_capacity: f32,
+    /// Litres a kilometre.
+    pub consumption: f32,
+    /// Kilometres.
+    pub odometer: f32,
+    /// Damage, 0 to 1.
+    pub engine_damage: f32,
+    pub transmission_damage: f32,
+    pub cabin_damage: f32,
+    pub chassis_damage: f32,
+    pub wheels_damage: f32,
+    /// The first trailer's worst part's.
+    pub trailer_chassis_damage: f32,
+    pub trailer_body_damage: f32,
+    pub trailer_wheels_damage: f32,
+    pub cargo_damage: f32,
+    /// In-game minutes until the driver must rest (below 0: past it), once the game says (`rest_known`).
+    pub rest_in: i32,
+    pub rest_known: bool,
+}
+
+/// What a [`Happened`] says happened.
+pub const HAPPENED_DELIVERED: u32 = 1;
+pub const HAPPENED_CANCELLED: u32 = 2;
+pub const HAPPENED_FINED: u32 = 3;
+pub const HAPPENED_TOLL: u32 = 4;
+
+/// The last thing the game said happened (the SDK's gameplay events).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Happened {
+    /// Another for each one (0: none yet).
+    pub count: u32,
+    pub kind: u32,
+    /// What a delivery earned, or what a cancelled job, a fine or a toll cost, in the game's currency.
+    pub amount: i64,
+    /// Of a delivery: how far it was driven (km), its experience and its cargo's damage (0 to 1).
+    pub distance: f32,
+    pub xp: i32,
+    pub damage: f32,
+    /// What a fine is for (`speeding_camera`, `crash`…).
+    pub offence: FixedStr<32>,
+}
+
 /// A UTF-8 string stored inline in shared memory: NUL-padded, truncated at a character boundary.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -890,6 +1003,10 @@ unsafe impl Plain for Telemetry {}
 unsafe impl Plain for TruckInfo {}
 // SAFETY: byte strings, integers, floats and `bool`s only (see `Plain`).
 unsafe impl Plain for JobInfo {}
+// SAFETY: integers, floats and a `bool` only (see `Plain`).
+unsafe impl Plain for Vehicle {}
+// SAFETY: integers, floats and a byte string only (see `Plain`).
+unsafe impl Plain for Happened {}
 // SAFETY: integers and floats only (see `Plain`); a count read torn is bounded by `Nearby::players`.
 unsafe impl Plain for Nearby {}
 
@@ -1006,9 +1123,9 @@ mod tests {
     #[test]
     fn each_game_has_its_own_mod_and_tablet_list() {
         // ETS2's named as before ATS: setups made before it keep theirs.
-        assert_eq!(super::mod_file("eut2"), "westplay.scs");
+        assert_eq!(super::mod_file("eut2"), "truckplay.scs");
         assert_eq!(super::tablet_apart_file("eut2"), "tablet_apart.txt");
-        assert_eq!(super::mod_file("ats"), "westplay_ats.scs");
+        assert_eq!(super::mod_file("ats"), "truckplay_ats.scs");
         assert_eq!(super::tablet_apart_file("ats"), "tablet_apart_ats.txt");
     }
 
@@ -1031,7 +1148,7 @@ mod tests {
 
     #[test]
     fn the_bridges_name_carries_its_version() {
-        assert_eq!(super::bridge_name(), format!("Local\\WestPlay.Bridge.v{}", super::BRIDGE_VERSION));
+        assert_eq!(super::bridge_name(), format!("Local\\TruckPlay.Bridge.v{}", super::BRIDGE_VERSION));
     }
 
     use super::*;

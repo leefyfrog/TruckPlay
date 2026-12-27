@@ -3,7 +3,7 @@
 /* The map follows the appearance (dark map in dark mode, daytime map in light mode); the whole screen
    crossfades as it changes (state/launch.ts). */
 .map-tile {
-  --map-ground: #374d64;
+  --map-ground: #0e2630;
   position: relative;
   flex: 1;
   border-radius: var(--panel-radius);
@@ -26,7 +26,7 @@
    off in the cab's offscreen page as layers come and go; a clip path holds (and cuts off its element's own
    shadow: the shadow is drawn apart, below). */
 .map-clip,
-.map-window {
+.has-widgets .map-window {
   clip-path: inset(0 round var(--panel-radius));
 }
 
@@ -57,6 +57,20 @@
   clip-path: inset(-80px -80px -80px var(--panel-radius));
 }
 
+/* What stands on the map is solid, not glass: glass takes the picture behind it and blurs it again with every step the
+   map moves, each a pass of its own for the graphics card the game runs on. */
+.shell .map-tile .glass {
+  backdrop-filter: none;
+}
+
+.shell .map-tile .glass:not(.guidance) {
+  --glass: rgb(28 29 33 / 0.94);
+}
+
+.shell.appearance-light .map-tile .glass:not(.guidance) {
+  --glass: rgb(248 248 251 / 0.94);
+}
+
 /* The drawn map, tilted like CarPlay's driving view. */
 .map-plane {
   position: absolute;
@@ -81,7 +95,7 @@
 }
 
 .appearance-light .map-tile {
-  --map-ground: #f4f1eb;
+  --map-ground: #dce8d3;
 }
 
 .appearance-light .map-light {
@@ -91,9 +105,16 @@
 /* Distance haze towards the horizon. */
 .map-shade {
   position: absolute;
-  inset: 0;
-  background: linear-gradient(to bottom, var(--map-ground) 0%, transparent 30%);
+  /* Only as far down as it goes: all of it is laid over the map again with every step. */
+  inset: 0 0 70%;
+  background: linear-gradient(to bottom, var(--map-ground), transparent);
   pointer-events: none;
+  transition: opacity 400ms ease;
+}
+
+/* Looked at from above (moved, or the whole route shown), there's no horizon. */
+.map-shade.clear {
+  opacity: 0;
 }
 
 .puck {
@@ -142,6 +163,8 @@
 
 /* The road's speed limit over the live speed, bottom left, as on Apple's map. */
 .speed-stack {
+  /* With a Text Size over the default (1.24, textSize.ts), the sign, the speed and the fuel grow with it, each whole. */
+  --speed-grow: clamp(1, var(--text-scale, 1) / 1.24, 1.62);
   position: absolute;
   left: 22px;
   bottom: 22px;
@@ -151,12 +174,72 @@
   gap: 10px;
 }
 
+/* In the Maps app at the top right, the sign beside the speed. */
+.speed-stack.corner {
+  left: auto;
+  right: 22px;
+  top: 22px;
+  bottom: auto;
+  flex-direction: row;
+}
+
+.speed-pill {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: calc(92px * var(--speed-grow));
+  height: calc(74px * var(--speed-grow));
+  padding: 0 calc(14px * var(--speed-grow));
+  box-sizing: border-box;
+  border-radius: calc(37px * var(--speed-grow));
+  background: rgb(20 22 26 / 0.78);
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  transition: color var(--motion-duration) var(--motion-ease);
+}
+
+.speed-pill b {
+  font-size: calc(30px * var(--speed-grow));
+  font-weight: 700;
+  line-height: 1.05;
+}
+
+.speed-pill span {
+  font-size: calc(16px * var(--speed-grow));
+  font-weight: 500;
+  line-height: 1.1;
+  opacity: 0.65;
+}
+
+.appearance-light .speed-pill {
+  color: #14161a;
+  background: rgb(255 255 255 / 0.9);
+}
+
+.speed-pill.over b,
+.appearance-light .speed-pill.over b {
+  color: #ff453a;
+}
+
+/* A rest due, little fuel: under the speed. */
+.map-hints {
+  --speed-grow: clamp(1, var(--text-scale, 1) / 1.24, 1.62);
+  position: absolute;
+  right: 22px;
+  top: calc(34px + 74px * var(--speed-grow));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
 /* The European sign: white, a red ring, black figures (the same by night, as the real one). A pictogram, as the
    speed under it: its figures sized by the sign (--sign), not by the Text Size, and smaller for three digits, as
    the real sign's are narrower (owner 2026-11-13: grown with the Text Size, two digits touched the ring at its 100%
    and three ran through it). */
 .speed-limit {
-  --sign: 66px;
+  --sign: calc(66px * var(--speed-grow));
   width: var(--sign);
   height: var(--sign);
   box-sizing: border-box;
@@ -179,8 +262,8 @@
 }
 
 .speed-badge {
-  width: 74px;
-  height: 74px;
+  width: calc(74px * var(--speed-grow));
+  height: calc(74px * var(--speed-grow));
   border-radius: 50%;
   display: grid;
   place-items: center;
@@ -189,9 +272,30 @@
   transition:
     color var(--motion-duration) var(--motion-ease),
     background-color var(--motion-duration) var(--motion-ease);
-  font-size: 30px;
+  font-size: calc(30px * var(--speed-grow));
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+}
+
+/* Little fuel left: the pump and how far it goes. */
+.fuel-low {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 20px;
+  background: #ff9f0a;
+  color: #1c1c1e;
+  font-size: calc(19px * var(--speed-grow));
+  font-weight: 700;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.fuel-low.very {
+  background: #ff453a;
+  color: #fff;
 }
 
 .appearance-light .speed-badge {
@@ -205,7 +309,7 @@
   color: #ff453a;
 }
 
-/* A map WestPlay doesn't allow: the tile says so instead of showing it (MapView). */
+/* A map TruckPlay doesn't allow: the tile says so instead of showing it (MapView). */
 .map-blocked {
   overflow: hidden;
   background: var(--map-ground);
@@ -246,11 +350,58 @@
   bottom: calc(var(--panel-radius) - 32px);
 }
 
+/* Too long to stand between the speed and the zoom pair (MapView.tsx). */
+.dashboard .eta-pill.high {
+  top: 18px;
+  bottom: auto;
+}
+
+/* Zoomed in (state/zoom.ts), the Dashboard's map is too narrow for the arrival pill between the speed and the zoom pair:
+   at the top, where nothing else is. */
+@container carplay (max-width: 1200px) {
+  .dashboard .eta-pill {
+    top: 18px;
+    bottom: auto;
+  }
+}
+
 /* The Dashboard's map on a short screen (the 7" Scania's, its UI scaled up: about 395 x 400 in its own
    units): the arrival pill, the speeds and the zoom pair don't fit side by side along its bottom (owner
    2026-10-21: they overlapped). The pill goes to the top, where nothing else is, and all three are smaller. */
 @container carplay (max-height: 520px) {
+  .speed-stack.corner {
+    right: 14px;
+    top: 14px;
+  }
+
+  .speed-stack.corner .speed-limit {
+    --sign: 52px;
+  }
+
+  .speed-pill {
+    min-width: 76px;
+    height: 58px;
+  }
+
+  .speed-pill b {
+    font-size: 24px;
+  }
+
+  .speed-pill span {
+    font-size: 13px;
+  }
+
+  .map-hints {
+    right: 14px;
+    top: 80px;
+  }
+
+  .speed-stack {
+    --speed-grow: clamp(1, var(--text-scale, 1) / 1.24, 1.2);
+  }
+
   .dashboard .eta-pill {
+    left: 50%;
     top: 14px;
     bottom: auto;
     padding: 6px 14px;
@@ -268,7 +419,7 @@
   }
 
   .dashboard .speed-limit {
-    --sign: 46px;
+    --sign: calc(46px * var(--speed-grow));
   }
 
   .dashboard .speed-badge {

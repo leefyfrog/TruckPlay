@@ -5,6 +5,11 @@ describe('the cursor over light things', () => {
   it('reads a solid background, light or dark', () => {
     expect(solidLuminance('rgb(242, 242, 246)')).toBeGreaterThan(0.8)
     expect(solidLuminance('rgb(11, 11, 13)')).toBeLessThan(0.01)
+    // Black, and any colour without blue: solid as any.
+    expect(solidLuminance('rgb(0, 0, 0)')).toBe(0)
+    expect(solidLuminance('rgb(255, 204, 0)')).toBeGreaterThan(0.5)
+    expect(solidLuminance('rgb(0 0 0 / 0.2)')).toBeNull()
+    expect(solidLuminance('rgb(0 0 0 / 80%)')).toBe(0)
   })
 
   it('looks through what is mostly see-through', () => {

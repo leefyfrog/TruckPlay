@@ -4,7 +4,7 @@
 //! lanes, has its line between the exit lane and the others), and a prefab's drawn graph runs from line to
 //! line, so it shows jogs the road doesn't make (where a motorway splits into its two carriageways the drawn
 //! graph is a V, while the lanes run straight on). The game's own map draws its roads thick enough to hide
-//! that; WestPlay's thinner roads show it.
+//! that; TruckPlay's thinner roads show it.
 //!
 //! Prefabs' navigation curves are their lanes, exactly where the game drives them: at each prefab node,
 //! the curves starting or ending there are the lanes of the road joining there. This module reads where
@@ -12,7 +12,7 @@
 //! far its lanes' middle lies from its line, measured wherever roads of that look meet prefabs
 //! ([`road_offsets`]).
 
-use std::collections::HashMap;
+use crate::fast::HashMap;
 
 use crate::geometry::{self, Point, PrefabPlacement};
 use crate::prefab::Prefab;
@@ -274,7 +274,7 @@ pub fn road_offsets(map: &Map, prefabs: &mut Prefabs) -> HashMap<u64, LookOffset
         })
         .collect();
     // Each look's measurements: at ends with as many lanes as it, and at the others.
-    let mut measured: HashMap<u64, (Vec<Measurement>, Vec<Measurement>)> = HashMap::new();
+    let mut measured: HashMap<u64, (Vec<Measurement>, Vec<Measurement>)> = HashMap::default();
     for item in &map.items {
         let ItemData::Prefab { model, nodes, origin, .. } = &item.data else { continue };
         let Some(prefab) = prefabs.get(*model) else { continue };

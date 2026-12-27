@@ -1,7 +1,7 @@
 @import '@fontsource-variable/instrument-sans';
 
-/* The companion's onboarding: the truck's screen in a dark room, WestPlay live on it, the steps beside it.
-   It speaks WestPlay's own language: Instrument Sans (the cabin's type), iOS's grouped lists and capsules,
+/* The companion's onboarding: the truck's screen in a dark room, TruckPlay live on it, the steps beside it.
+   It speaks TruckPlay's own language: Instrument Sans (the cabin's type), iOS's grouped lists and capsules,
    and Apple's curve for every move (cabin/shell/shell.css). One look, dark: a cab at night. */
 
 @property --glow {
@@ -138,12 +138,17 @@
 }
 
 /* The companion's window not in front (useDemo.ts): the room holds still, its float and everything else that
-   never ends paused where it is (each says so: `infinite var(--held, running)`), and so does the demo WestPlay in
+   never ends paused where it is (each says so: `infinite var(--held, running)`), and so does the demo TruckPlay in
    it; nothing is drawn meanwhile (players' logs, 2026-10-27: the room took 0.7 to 1.9 processor threads behind the
    game). Back in front, they go on. What ends is left to end: a page's entrance held would leave it empty, in a
    window the player can see past the one in front, or that hasn't come up yet. */
 :root[data-away] {
   --held: paused;
+}
+
+/* In light mode it doesn't float: a window drawn 60 times a second for as long as it's looked at. */
+:root[data-light] .ts-bezel {
+  animation: none;
 }
 
 /* The player's mouse turns it a little (--tilt-x, --tilt-y, -1 to 1, set on .ob). */
@@ -186,7 +191,7 @@
   }
 }
 
-/* WestPlay's 1280x720, scaled into the glass, and everything over it in the same pixels. */
+/* TruckPlay's 1280x720, scaled into the glass, and everything over it in the same pixels. */
 .ts-frame {
   position: absolute;
   top: 0;
@@ -516,6 +521,12 @@
   scrollbar-width: none;
   /* A list longer than its room fades out at both ends as it scrolls. */
   mask-image: linear-gradient(to bottom, transparent, black 10px, black calc(100% - 26px), transparent);
+}
+
+/* What must be ticked before going on: it had scrolled out of sight under Continue. */
+.ob-foot {
+  flex: none;
+  padding-top: 10px;
 }
 
 .ob-actions {
@@ -1006,6 +1017,14 @@ button.ob-row:active {
   line-height: 1;
   letter-spacing: -0.035em;
   font-variant-numeric: tabular-nums;
+}
+
+.ob-left {
+  margin-left: 14px;
+  font-size: 18px;
+  font-weight: 500;
+  letter-spacing: 0;
+  opacity: 0.6;
 }
 
 .ob-bar {

@@ -1,12 +1,12 @@
 import type { Appearance } from '../state/appearance'
 import { useLook } from '../state/hooks'
-import type { DestinationKind } from './places'
+import type { DestinationKind, NamedKind } from './places'
 import { drawPlaceIcon } from './placeIcons'
 
 /** Each kind's badge as an image, by kind and appearance: drawn once, as the map draws its icons. */
 const drawn = new Map<string, string>()
 
-function badgeImage(kind: Exclude<DestinationKind, 'city'>, appearance: Appearance): string {
+function badgeImage(kind: Exclude<NamedKind, 'city'>, appearance: Appearance): string {
   const key = `${kind}:${appearance}`
   let url = drawn.get(key)
   if (url === undefined) {
@@ -27,6 +27,13 @@ function badgeImage(kind: Exclude<DestinationKind, 'city'>, appearance: Appearan
  */
 export function PlaceBadge({ kind }: { kind: DestinationKind }) {
   const { appearance } = useLook()
+  if (kind === 'point') {
+    return (
+      <span className="place-badge point" aria-hidden>
+        <PinGlyph />
+      </span>
+    )
+  }
   if (kind === 'city') {
     return (
       <span className="place-badge city" aria-hidden>
@@ -37,4 +44,17 @@ export function PlaceBadge({ kind }: { kind: DestinationKind }) {
     )
   }
   return <img className="place-badge" src={badgeImage(kind, appearance)} alt="" />
+}
+
+/** A map pin. */
+export function PinGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden>
+      <path
+        d="M12 2.8a7 7 0 0 0-7 7c0 4.9 5.2 9.7 7 11.3 1.8-1.6 7-6.4 7-11.3a7 7 0 0 0-7-7Zm0 9.7a2.7 2.7 0 1 1 0-5.4 2.7 2.7 0 0 1 0 5.4Z"
+        fill="currentColor"
+        fillRule="evenodd"
+      />
+    </svg>
+  )
 }

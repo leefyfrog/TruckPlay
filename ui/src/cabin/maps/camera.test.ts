@@ -9,6 +9,7 @@ import {
   damp,
   dampBearing,
   easeInOut,
+  farPose,
   samePose,
   type TruckSample,
   truckAt,
@@ -138,5 +139,14 @@ describe('zoomOffsetFor', () => {
     // No further than the camera may be pulled in or out.
     expect(zoomOffsetFor(30, 0)).toBe(2)
     expect(zoomOffsetFor(5, 0)).toBe(-4)
+  })
+})
+
+describe('a move worth waking for', () => {
+  const pose = { center: [1, 2] as [number, number], zoom: 15, bearing: 359.5, pitch: 60 }
+  it('is one that shows', () => {
+    expect(farPose(pose, { ...pose, bearing: 0.5, zoom: 15.05, center: [1.00001, 2] })).toBe(false)
+    expect(farPose(pose, { ...pose, bearing: 5 })).toBe(true)
+    expect(farPose(pose, { ...pose, center: [1.001, 2] })).toBe(true)
   })
 })

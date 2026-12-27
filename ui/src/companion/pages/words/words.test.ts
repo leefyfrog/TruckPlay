@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { languages } from '../../onboarding/words'
-import { companionLanguages, companionWords } from '.'
+import { COMPANION_WORDS, companionLanguages, companionWords } from '.'
 
 /** Every text in `words`, by its path. */
 function texts(value: unknown, path = ''): [string, string][] {
@@ -21,8 +21,8 @@ describe('the companion’s words', () => {
 
   const english = new Map(texts(companionWords('en_us')))
 
-  it.each(companionLanguages())('%s has every text, none empty, each filling in what English does', (code) => {
-    const words = texts(companionWords(code))
+  it.each(companionLanguages())('%s has every text, none empty, each filling in what English does', async (code) => {
+    const words = texts(await COMPANION_WORDS.load(code))
     expect(words.map(([path]) => path).sort()).toEqual([...english.keys()].sort())
     for (const [path, text] of words) {
       expect(text.trim(), path).not.toBe('')

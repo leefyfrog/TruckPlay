@@ -909,7 +909,8 @@
   color: var(--apple-label);
   font-size: calc(18px * var(--text-scale, 1));
   box-shadow: 0 12px 40px rgb(0 0 0 / 0.35);
-  white-space: nowrap;
+  max-width: calc(100% - 48px);
+  box-sizing: border-box;
 }
 
 /* ---------- The tab overview and History ---------- */
@@ -1063,7 +1064,8 @@
   display: grid;
   place-items: center;
   border-radius: 999px;
-  background: rgb(120 120 128 / 0.45);
+  /* Dark enough to be seen over a white page. */
+  background: rgb(60 60 67 / 0.72);
   color: #fff;
 }
 

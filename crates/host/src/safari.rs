@@ -3,7 +3,7 @@
 //! reaches the page shown there (pointer.rs), and the cab's keyboard types into the field pressed in it.
 //!
 //! Every tab shares one WebView2 profile of Safari's own (`webview2-safari`), so a site's sign-in and cookies are
-//! kept as a browser keeps them, apart from WestPlay's own players'. The tabs themselves and the history are the
+//! kept as a browser keeps them, apart from TruckPlay's own players'. The tabs themselves and the history are the
 //! cab's (it keeps them); here a tab is only its page while it's live: the shown one, and the few used last
 //! ([`MOST_LIVE`]); one let go is loaded again from its address as it's shown.
 //!
@@ -44,7 +44,7 @@ pub const TABS_HOST: &str = "westplay.safari-tabs";
 const MOST_LIVE: usize = 4;
 
 /// Where a tab the page opens itself (a link to a new window) is numbered from: the cab's own tabs are numbered
-/// under it. The count goes on while WestPlay runs (Safari closing with the game and opening again), so a tab the
+/// under it. The count goes on while TruckPlay runs (Safari closing with the game and opening again), so a tab the
 /// cab still has is never numbered twice.
 const OPENED_FROM: u32 = 1 << 30;
 static OPENED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(OPENED_FROM);
@@ -489,9 +489,20 @@ pub struct Safari {
     keep_their_colours: std::collections::BTreeSet<String>,
     /// The browser's own identity, as a page sees it ([`own_identity`]), read once; `None`: not yet.
     identity: Option<Identity>,
+    /// The most pages kept live, and whether they're asked for as a tablet's (a desktop's page, a finger on it) rather
+    /// than a phone's: the web apps' (web_apps.rs).
+    most_live: usize,
+    tablet: bool,
     /// Tests: a site of their own, served to every tab's page.
     #[cfg(test)]
     test_site: Option<PathBuf>,
+}
+
+/// The sites that stop what plays as their page goes out of sight.
+fn stops_unseen(site: &str) -> bool {
+    ["instagram.com", "facebook.com", "tiktok.com"]
+        .iter()
+        .any(|stops| site.strip_suffix(stops).is_some_and(|before| before.is_empty() || before.ends_with('.')))
 }
 
 impl Safari {
@@ -525,9 +536,22 @@ impl Safari {
             language: None,
             keep_their_colours: std::collections::BTreeSet::new(),
             identity: None,
+            most_live: MOST_LIVE,
+            tablet: false,
             #[cfg(test)]
             test_site: None,
         })
+    }
+
+    /// Which tabs' pages are drawn ([`OffscreenWebView::draw`]): the one shown, but with the player in another window; and
+    /// those out of sight, but for one playing (a stream listened to over the map): its picture is nobody's then. Not on a
+    /// site that stops playing out of sight.
+    pub fn draw(&self) {
+        for tab in &self.tabs {
+            let needed =
+                if tab.view.is_shown() { !crate::light::away() } else { !tab.playing || stops_unseen(&tab.site) };
+            tab.view.draw(needed);
+        }
     }
 
     /// The tab shown and where, for the mouse to reach its page (`None`: none).
@@ -1013,6 +1037,54 @@ impl Safari {
         lay_out(tab);
     }
 
+    /// Tab `id`'s page pressed as a finger does (a drag scrolls it), a desktop's page all the same: as on a tablet.
+    fn set_touch(&self, id: u32) {
+        let Some(tab) = self.tab(id) else { return };
+        let _ = tab
+            .view
+            .devtools("Emulation.setTouchEmulationEnabled", r#"{"enabled":true,"maxTouchPoints":5}"#);
+        let _ = tab
+            .view
+            .devtools("Emulation.setEmitTouchEventsForMouse", r#"{"enabled":true,"configuration":"desktop"}"#);
+    }
+
+    /// This browser for the web apps' pages (web_apps.rs): `most` of them live at once, each as on a tablet.
+    pub fn for_apps(mut self, most: usize) -> Self {
+        self.most_live = most;
+        self.tablet = true;
+        self
+    }
+
+    pub fn environment(&self) -> &ICoreWebView2Environment {
+        &self.environment
+    }
+
+    /// Whether any page plays sound, and whether one's shown.
+    pub fn in_use(&self) -> bool {
+        self.playing || self.shown.is_some()
+    }
+
+    /// Tab `id`'s own WebView, if it's live.
+    pub fn view(&self, id: u32) -> Option<&ICoreWebView2> {
+        self.tab(id).map(|tab| tab.view.core())
+    }
+
+    /// Runs `script` in tab `id`'s page; `then` has what it gives, as JSON.
+    pub fn ask_page(&self, id: u32, script: &str, then: impl FnOnce(String) + 'static) {
+        if let Some(tab) = self.tab(id) {
+            let _ = tab.view.run_script(script, then);
+        }
+    }
+
+    /// Any page's WebView, for what's the whole profile's; with none, one made for it, gone once `forgotten` is said.
+    pub fn any_view(&mut self, stage: &Stage) -> Result<(ICoreWebView2, Rc<std::cell::Cell<bool>>), webview::Error> {
+        if self.tabs.is_empty() {
+            self.make(stage, FORGETTING)?;
+        }
+        self.forgotten.set(false);
+        Ok((self.tabs[0].view.core().clone(), self.forgotten.clone()))
+    }
+
     /// How many of the frame's pixels tab `tab`'s page has for each of its CSS pixels: its window's pixel ratio and
     /// its scale in it (`None`: not laid out yet). The mouse's place on the page is the frame's pixels over it.
     pub fn page_zoom(&self, tab: u32) -> Option<f64> {
@@ -1077,6 +1149,8 @@ impl Safari {
     fn picture(&self, id: u32) -> Result<(), webview::Error> {
         let Some(tab) = self.tab(id) else { return Ok(()) };
         let done = self.pictures_done.clone();
+        // One not drawn has no picture to give.
+        tab.view.draw(true);
         tab.view.capture_png_later(&self.picture_path(id), move |written| {
             if written {
                 done.borrow_mut().push(id);
@@ -1096,7 +1170,7 @@ impl Safari {
 
     /// Lets the pages used longest ago go, past [`MOST_LIVE`]: never the one shown, nor one playing sound.
     fn let_go_of_the_oldest(&mut self, stage: &Stage) {
-        while self.tabs.len() > MOST_LIVE {
+        while self.tabs.len() > self.most_live {
             let shown = self.shown.as_ref().map(|shown| shown.tab);
             let oldest = self
                 .tabs
@@ -1176,7 +1250,11 @@ impl Safari {
             list: None,
             scale: 1.0,
         });
-        self.set_mobile(id, true);
+        if self.tablet {
+            self.set_touch(id);
+        } else {
+            self.set_mobile(id, true);
+        }
         let (width, height, zoom) = (self.size.0, self.size.1, self.zoom);
         if let Some(tab) = self.tab_mut(id) {
             fit_to_width(tab, width, height, zoom);
@@ -1516,15 +1594,15 @@ struct Identity {
     data: serde_json::Value,
 }
 
-/// The browser's own identity, read from a page of WestPlay's own (an https one: a browser tells its brands' versions
+/// The browser's own identity, read from a page of TruckPlay's own (an https one: a browser tells its brands' versions
 /// only to a secure page), in a WebView of Safari's browser made for it and let go; `None` if it can't be read.
 fn own_identity(stage: &Stage, environment: &ICoreWebView2Environment, folder: &Path) -> Option<Identity> {
     let read = || -> Result<Identity, webview::Error> {
         std::fs::create_dir_all(folder)?;
         std::fs::write(folder.join("identity.html"), "<!doctype html><title>identity</title>")?;
         let view = OffscreenWebView::on_screen(stage, 64, 64, environment.clone())?;
-        view.map_folder("westplay-identity.invalid", folder)?;
-        view.navigate("https://westplay-identity.invalid/identity.html")?;
+        view.map_folder("truckplay-identity.invalid", folder)?;
+        view.navigate("https://truckplay-identity.invalid/identity.html")?;
         let ask = r#"{"expression":"(async () => location.protocol === 'https:' && navigator.userAgentData ? JSON.stringify({ userAgent: navigator.userAgent, data: await navigator.userAgentData.getHighEntropyValues(['fullVersionList', 'platformVersion', 'architecture', 'bitness', 'model', 'wow64']) }) : '')()","awaitPromise":true,"returnByValue":true}"#;
         // The page loads in a moment: asked again till it has (each ask lets the browser's messages through).
         let started = std::time::Instant::now();
@@ -1786,6 +1864,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn knows_the_sites_that_stop_out_of_sight() {
+        assert!(super::stops_unseen("www.instagram.com") && super::stops_unseen("facebook.com"));
+        assert!(!super::stops_unseen("www.twitch.tv") && !super::stops_unseen("notfacebook.com"));
+    }
+
+    #[test]
     fn reads_the_safari_apps_commands() {
         let read = |json: &str| serde_json::from_str::<Command>(json).unwrap();
         assert_eq!(
@@ -1990,7 +2074,7 @@ mod tests {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
         // SAFETY: COM on this test's own thread, once, before anything uses it.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
-        let root = std::env::temp_dir().join(format!("westplay-safari-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("truckplay-safari-{}", std::process::id()));
         let site = root.join("site");
         std::fs::create_dir_all(&site).unwrap();
         std::fs::write(site.join("tone.wav"), tone(8.0)).unwrap();
@@ -2154,7 +2238,7 @@ mod tests {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
         // SAFETY: COM on this test's own thread, once, before anything uses it.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
-        let root = std::env::temp_dir().join(format!("westplay-safari-real-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("truckplay-safari-real-{}", std::process::id()));
         let stage = Stage::new(1024, 600).unwrap();
         let mut safari = Safari::start(1024, 600, &root.join("profile"), &root.join("tabs"), Vec::new()).unwrap();
         for (tab, url) in
@@ -2304,7 +2388,7 @@ mod tests {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
         // SAFETY: COM on this test's own thread, once, before anything uses it.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
-        let root = std::env::temp_dir().join(format!("westplay-safari-sign-in-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("truckplay-safari-sign-in-{}", std::process::id()));
         let site = root.join("site");
         std::fs::create_dir_all(&site).unwrap();
         std::fs::write(site.join("index.html"), "<!doctype html><title>signed</title>").unwrap();
@@ -2339,7 +2423,7 @@ mod tests {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
         // SAFETY: COM on this test's own thread, once, before anything uses it.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
-        let root = std::env::temp_dir().join(format!("westplay-safari-fit-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("truckplay-safari-fit-{}", std::process::id()));
         let site = root.join("site");
         std::fs::create_dir_all(&site).unwrap();
         // A site serving a desktop page of its own width, and a phone's that fits any (as sahibinden.com's).
@@ -2435,7 +2519,7 @@ mod tests {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
         // SAFETY: COM on this test's own thread, once, before anything uses it.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
-        let root = std::env::temp_dir().join(format!("westplay-safari-desktop-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("truckplay-safari-desktop-{}", std::process::id()));
         let site = root.join("site");
         std::fs::create_dir_all(&site).unwrap();
         std::fs::write(
@@ -2545,7 +2629,7 @@ mod tests {
             }
             list
         }
-        let root = std::env::temp_dir().join(format!("westplay-safari-lists-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("truckplay-safari-lists-{}", std::process::id()));
         let site = root.join("site");
         std::fs::create_dir_all(&site).unwrap();
         std::fs::write(
@@ -2633,17 +2717,17 @@ mod tests {
         safari.close(&stage);
     }
 
-    /// A site's bot check in a frame (Cloudflare's) finds the browser as it is: none of WestPlay's script in it (the
-    /// browser's own sound functions untouched, nothing of WestPlay's on its window, no WebView mark) and none of
+    /// A site's bot check in a frame (Cloudflare's) finds the browser as it is: none of TruckPlay's script in it (the
+    /// browser's own sound functions untouched, nothing of TruckPlay's on its window, no WebView mark) and none of
     /// the cab's messages sent to it; a frame of any other site has the script as before. The top page keeps
-    /// nothing of WestPlay's on its window either.
+    /// nothing of TruckPlay's on its window either.
     #[test]
     #[ignore = "runs WebView2"]
     fn bot_checks_see_the_browser_untouched() {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
         // SAFETY: COM on this test's own thread, once, before anything uses it.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
-        let root = std::env::temp_dir().join(format!("westplay-safari-checks-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("truckplay-safari-checks-{}", std::process::id()));
         let site = root.join("site");
         let check = root.join("check");
         std::fs::create_dir_all(&site).unwrap();
@@ -2655,7 +2739,7 @@ mod tests {
              const tell = () => parent.postMessage({ frame: location.hostname, \
                play: native(HTMLMediaElement.prototype.play), \
                volume: native(Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'volume').set), \
-               cabSound: 'westplayCabSound' in window, webview: 'webview' in (window.chrome ?? {}), got: window.got }, '*');\
+               cabSound: 'truckplayCabSound' in window, webview: 'webview' in (window.chrome ?? {}), got: window.got }, '*');\
              tell();</script>";
         std::fs::write(site.join("other.html"), looks).unwrap();
         std::fs::write(check.join("check.html"), looks).unwrap();
@@ -2712,8 +2796,8 @@ mod tests {
         let other = &seen["westplay.safari-test"];
         assert_eq!(other["play"], false, "another site's frame has the cab's script");
         assert!(other["got"].as_u64().unwrap() >= 2, "and the cab's messages");
-        let top = read("JSON.stringify(['westplayCabSound' in window, 'webview' in (window.chrome ?? {})])");
-        assert_eq!(top, serde_json::json!([false, false]), "nothing of WestPlay's on the page's window");
+        let top = read("JSON.stringify(['truckplayCabSound' in window, 'webview' in (window.chrome ?? {})])");
+        assert_eq!(top, serde_json::json!([false, false]), "nothing of TruckPlay's on the page's window");
         safari.close(&stage);
     }
 
@@ -2727,7 +2811,7 @@ mod tests {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
         // SAFETY: COM on this test's own thread, once, before anything uses it.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
-        let root = std::env::temp_dir().join(format!("westplay-safari-colours-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("truckplay-safari-colours-{}", std::process::id()));
         let site = root.join("site");
         std::fs::create_dir_all(&site).unwrap();
         let counted = "<meta name=viewport content='width=device-width,initial-scale=1'><script>sessionStorage.loads = String(Number(sessionStorage.loads || 0) + 1)</script>";
@@ -2935,7 +3019,7 @@ mod tests {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
         // SAFETY: COM on this test's own thread, once, before anything uses it.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
-        let root = std::env::temp_dir().join(format!("westplay-safari-fill-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("truckplay-safari-fill-{}", std::process::id()));
         let site = root.join("site");
         std::fs::create_dir_all(&site).unwrap();
         std::fs::write(
@@ -3018,7 +3102,7 @@ mod tests {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
         // SAFETY: COM on this test's own thread, once, before anything uses it.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
-        let root = std::env::temp_dir().join(format!("westplay-safari-yts-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("truckplay-safari-yts-{}", std::process::id()));
         let stage = Stage::new(1040, 560).unwrap();
         let mut safari = Safari::start(1040, 560, &root.join("profile"), &root.join("tabs"), Vec::new()).unwrap();
         let show = Command::Show {
@@ -3068,7 +3152,7 @@ mod tests {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
         // SAFETY: COM on this test's own thread, once, before anything uses it.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
-        let root = std::env::temp_dir().join(format!("westplay-safari-touch-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("truckplay-safari-touch-{}", std::process::id()));
         let site = root.join("site");
         std::fs::create_dir_all(&site).unwrap();
         let text: String =

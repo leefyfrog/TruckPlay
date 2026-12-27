@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use westplay_shared::BridgeMapping;
+use truckplay_shared::BridgeMapping;
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
@@ -40,6 +40,7 @@ use crate::gpu::{Gpu, Lock, SharedFrame};
 
 /// Frames per second published to the game. Chromium renders at the monitor's refresh rate.
 pub const MAX_FPS: u32 = 60;
+#[cfg(test)]
 const FRAME_INTERVAL: Duration = Duration::from_micros(1_000_000 / MAX_FPS as u64);
 /// Tolerance for capture timing jitter.
 const FRAME_JITTER: Duration = Duration::from_micros(1_500);
@@ -461,6 +462,9 @@ impl<F> Mailbox<F> {
     /// The waiting frame, if its turn has come.
     fn take_due(&self, now: Instant) -> Option<F> {
         let mut slot = self.slot();
+        // Frames may come quicker now than when the last went out (the resting screen awake again: `light::calm`): no
+        // longer a wait than one of now's.
+        slot.due = slot.due.min(now + crate::light::frame_interval());
         if now + FRAME_JITTER < slot.due {
             return None;
         }
@@ -472,7 +476,8 @@ impl<F> Mailbox<F> {
     /// over from it rather than letting frames catch up.
     fn published(&self, now: Instant) {
         let mut slot = self.slot();
-        slot.due = if now >= slot.due + FRAME_INTERVAL { now + FRAME_INTERVAL } else { slot.due + FRAME_INTERVAL };
+        let interval = crate::light::frame_interval();
+        slot.due = if now >= slot.due + interval { now + interval } else { slot.due + interval };
     }
 
     /// The frame taken couldn't go out: it waits again, unless a newer one came meanwhile (then it's

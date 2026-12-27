@@ -11,9 +11,9 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use westplay_mapdata::archive::Archive;
-use westplay_mapdata::save;
-use westplay_mapdata::sii::Unit;
+use truckplay_mapdata::archive::Archive;
+use truckplay_mapdata::save;
+use truckplay_mapdata::sii::Unit;
 
 use crate::game::{Game, Kind};
 
@@ -64,7 +64,28 @@ pub struct MapContent {
     /// are): it may hold files the map is drawn from (a junction's model, which ProMods keeps there), so it's
     /// taken as mattering to the map.
     pub hidden: bool,
+    /// It holds a truck or bus and no map's sectors: a vehicle, whatever its manifest or description calls it (a bus
+    /// whose manifest said `map` was taken for a map by HVT, and its players' maps weren't prepared).
+    #[serde(default)]
+    pub vehicle: bool,
 }
+
+/// What a mod says it is (its manifest's `category[]`) that no map is drawn from, whatever definitions it holds: a truck
+/// mod adds its own dealers' `company` files, a sound mod its cities'.
+const NO_MAP_CATEGORIES: [&str; 12] = [
+    "truck",
+    "bus",
+    "trailer",
+    "interior",
+    "tuning_parts",
+    "ai_traffic",
+    "sound",
+    "paint_job",
+    "cargo_pack",
+    "physics",
+    "ui",
+    "weather_setup",
+];
 
 impl Mod {
     /// Whether it matters to the map `map` (a profile's): it has sectors of that map, or definitions any map
@@ -75,10 +96,11 @@ impl Mod {
 
     /// Whether players would call it a map mod: it has a map's sectors, or says it's one.
     pub fn is_map_mod(&self) -> bool {
-        !self.map.sectors.is_empty() || self.categories.iter().any(|category| category == "map")
+        let says_map = self.categories.iter().any(|category| category.eq_ignore_ascii_case("map"));
+        !self.map.sectors.is_empty() || (says_map && !self.map.vehicle)
     }
 
-    /// Whether it's a map by HVT, which WestPlay doesn't allow: Road to Heavy by its name ([`is_hvt_map`]),
+    /// Whether it's a map by HVT, which TruckPlay doesn't allow: Road to Heavy by its name ([`is_hvt_map`]),
     /// or any map mod (sectors, or a `map` category) its manifest says HVT made (`author: "Heavy Vehicles
     /// Turkey"`), whatever it's called: their maps come in other versions and names, some changing the base
     /// game's map. Their other mods (buses) don't change the map, and are allowed.
@@ -91,7 +113,7 @@ impl Mod {
 
 /// Whether a mod (as a profile lists it, `<package>|<name>`) is HVT's map by its name, Road to Heavy (in
 /// parts, `EA_HVT_RTH_V1.3_Part1|Road to Heavy (v1.3) - Part 1`, and its add-ons and licence files, whose
-/// manifests are locked), which WestPlay doesn't allow. See also [`Mod::is_hvt_map`].
+/// manifests are locked), which TruckPlay doesn't allow. See also [`Mod::is_hvt_map`].
 pub fn is_hvt_map(listed: &str) -> bool {
     let listed = listed.to_lowercase();
     listed.contains("road to heavy") || listed.contains("hvt_rth")
@@ -111,7 +133,7 @@ impl Profile {
         }
     }
 
-    /// Whether it plays HVT's map, which WestPlay doesn't allow.
+    /// Whether it plays HVT's map, which TruckPlay doesn't allow.
     pub fn plays_hvt_map(&self) -> bool {
         self.mods.iter().any(Mod::is_hvt_map)
     }
@@ -432,7 +454,7 @@ impl ModFiles {
         if maps.is_empty() {
             maps.push(kind.base_map().to_owned());
         }
-        let sectors = maps
+        let sectors: Vec<String> = maps
             .into_iter()
             .filter(|map| self.list(&format!("map/{map}")).1.iter().any(|f| f.ends_with(".base")))
             .collect();
@@ -441,16 +463,23 @@ impl ModFiles {
                 .iter()
                 .any(|file| kinds.iter().any(|kind| file.starts_with(&format!("{kind}.")) && file.ends_with(".sii")))
         };
-        let definitions =
-            defines(&self.list("def").1, &MAP_DEFINITIONS) || defines(&self.list("def/world").1, &WORLD_DEFINITIONS);
+        let world = defines(&self.list("def/world").1, &WORLD_DEFINITIONS);
+        let definitions = world || defines(&self.list("def").1, &MAP_DEFINITIONS);
         // An archive listing no folder at its root hides them (a folder or a zip always shows its own): it may
         // hold the map's models (ProMods' do), unless its manifest says what it is and that isn't a map (a
         // truck: the Actros L Addon, whose root doesn't list).
         let categories = self.categories();
-        let not_a_map =
-            !categories.is_empty() && !categories.iter().any(|category| category.eq_ignore_ascii_case("map"));
+        let says = |what: &str| categories.iter().any(|category| category.eq_ignore_ascii_case(what));
+        let not_a_map = !categories.is_empty() && !says("map");
         let hidden = matches!(self, Self::Archive(_)) && self.list("").0.is_empty() && !not_a_map;
-        MapContent { sectors, definitions, hidden }
+        // A vehicle brings a truck's definitions or models (`def/vehicle/truck/<model>`, `vehicle/truck/…`: buses are
+        // trucks to the game). A map with sectors may change some too: a map all the same.
+        let vehicle = sectors.is_empty()
+            && !world
+            && ["def/vehicle/truck", "vehicle/truck"].iter().any(|folder| !self.list(folder).0.is_empty());
+        let other = not_a_map && NO_MAP_CATEGORIES.iter().any(|category| says(category));
+        let definitions = definitions && (!sectors.is_empty() || !(vehicle || other));
+        MapContent { sectors, definitions, hidden, vehicle }
     }
 }
 
@@ -521,6 +550,7 @@ mod tests {
                 sectors: sectors.iter().map(|s| (*s).to_owned()).collect(),
                 definitions: true,
                 hidden: false,
+                vehicle: false,
             },
             problem: None,
         };
@@ -529,6 +559,10 @@ mod tests {
         assert!(by("Heavy Vehicles Turkey / HVT", "Some map", &[], &["map"]).is_hvt_map());
         // Their buses: no map.
         assert!(!by("Heavy Vehicles Turkey", "HVT - MAN Lion's Coach 3rd Gen (BASE)", &[], &["truck"]).is_hvt_map());
+        // A bus of theirs whose manifest calls it a map: none either.
+        let mut bus = by("Heavy Vehicles Turkey", "HVT - MB New Travego 15", &[], &["map", "truck"]);
+        bus.map.vehicle = true;
+        assert!(!bus.is_hvt_map() && !bus.is_map_mod());
         // Someone else's map.
         assert!(!by("Mandelsoft", "ProMods", &["europe"], &["map"]).is_hvt_map());
     }
@@ -549,7 +583,7 @@ mod tests {
 
     #[test]
     fn picks_a_workshop_items_package_for_the_game_version() {
-        let units = westplay_mapdata::sii::parse(
+        let units = truckplay_mapdata::sii::parse(
             "SiiNunit\n{\npackage_version_info : .144.content {\n package_name: \"144_content\"\n compatible_versions[]: \"1.44.*\"\n}\npackage_version_info : .universal {\n package_name: \"universal\"\n}\n}",
         );
         let packages = packages_by_version(&units);
@@ -569,7 +603,7 @@ mod tests {
 
     /// A mod folder holding `files` (path, contents).
     fn mod_folder(name: &str, files: &[(&str, &str)]) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("westplay-setup-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("truckplay-setup-{name}-{}", std::process::id()));
         for (path, contents) in files {
             let path = dir.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -597,7 +631,10 @@ mod tests {
             |dir: &Path| find_mod(Kind::Ets2, dir.file_name().unwrap().to_str().unwrap(), None, dir.parent().unwrap());
 
         let standalone_mod = found(&standalone);
-        assert_eq!(standalone_mod.map, MapContent { sectors: vec!["mymap".into()], definitions: true, hidden: false });
+        assert_eq!(
+            standalone_mod.map,
+            MapContent { sectors: vec!["mymap".into()], definitions: true, hidden: false, vehicle: false }
+        );
         assert!(standalone_mod.is_map_mod() && standalone_mod.affects_map("mymap"));
         let extension_mod = found(&extension);
         assert!(
@@ -608,7 +645,17 @@ mod tests {
         let truck_mod = found(&truck);
         assert_eq!(truck_mod.categories, ["truck"]);
         assert!(!truck_mod.is_map_mod() && !truck_mod.affects_map("europe"));
-        for dir in [standalone, extension, definitions, truck] {
+        // A truck with its own dealers' companies; one that calls itself a map: vehicles both.
+        let dealers = mod_folder("dealers", &[("manifest.sii", &truck_manifest), ("def/company.mytruck.sii", "x")]);
+        assert!(!found(&dealers).affects_map("europe"));
+        let map_manifest = manifest("map");
+        let bus = mod_folder(
+            "bus",
+            &[("manifest.sii", &map_manifest), ("def/vehicle/truck/mybus/data.sii", "x"), ("def/city.mybus.sii", "x")],
+        );
+        let bus_mod = found(&bus);
+        assert!(bus_mod.map.vehicle && !bus_mod.is_map_mod() && !bus_mod.affects_map("europe"));
+        for dir in [standalone, extension, definitions, truck, dealers, bus] {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
@@ -640,7 +687,7 @@ mod tests {
         println!("selected: {:?}", selected(&documents));
     }
 
-    /// The real thing, on this PC: every profile and its mods. `cargo test -p westplay-setup -- --ignored --nocapture`
+    /// The real thing, on this PC: every profile and its mods. `cargo test -p truckplay-setup -- --ignored --nocapture`
     #[test]
     #[ignore = "looks at the PC's profiles"]
     fn finds_the_profiles_on_this_pc() {

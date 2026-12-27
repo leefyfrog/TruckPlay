@@ -12,7 +12,8 @@
 //! and the ways through junctions end there.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
+use crate::fast::HashMap;
 use std::path::Path;
 
 use crate::files::{FileError, GameFiles};
@@ -139,7 +140,7 @@ impl Junctions {
             })
             .collect();
         let map = world::load_sectors(&self.files, &self.map, &sectors)?;
-        let mut prefabs_at: HashMap<u64, Vec<usize>> = HashMap::new();
+        let mut prefabs_at: HashMap<u64, Vec<usize>> = HashMap::default();
         for (index, item) in map.items.iter().enumerate() {
             if let ItemData::Prefab { nodes, .. } = &item.data {
                 for &uid in nodes {
@@ -153,7 +154,7 @@ impl Junctions {
         // The junctions whose way is its lanes, never the road's line, and where along the way (a share of its length,
         // first and last) the line is exactly on them: where it passes a barrier (a toll booth, a border gate: the one it
         // drives through), there; where trucks are kept to lanes of their own with no barrier on them, the middle.
-        let mut on_lanes: HashMap<usize, [f32; 2]> = HashMap::new();
+        let mut on_lanes: HashMap<usize, [f32; 2]> = HashMap::default();
         for (span, pair) in nodes.windows(2).enumerate() {
             let (from, to) = (pair[0], pair[1]);
             let Some(items) = prefabs_at.get(&from.uid) else { continue };
@@ -458,18 +459,20 @@ const SHARP: f32 = 165.0;
 /// to do: no choice there (a bend, a lane closing, a one-way piece: only the one way on from where it
 /// comes in), or the road simply goes on (straight through a crossing, on along a motorway past an exit).
 ///
-/// - A roundabout (lanes running in a loop): out at the exit it reaches in turn, the exits nearer along
-///   the ring (shorter ways from the way in) counted first.
+/// - Round a roundabout, where the way taken goes on its ring ([`round`]): out at the exit it reaches in turn. A way past
+///   one (the motorway under it) is as any other.
+/// - Through a junction large enough to have several places to choose at ([`LARGE`]), by the first of them where there's
+///   something to do ([`along_the_way`]).
 /// - Otherwise by how far the way out turns from the way in. Where another way goes on straight too, it's
 ///   a fork: an exit where the way taken has fewer lanes than the one going on (a motorway's slip road),
 ///   nothing where it has more (the motorway, past its exit), else kept to on its side (the side of its
 ///   end across the way in). Otherwise a slight, plain or sharp turn, or back the way it came; straight on
 ///   is nothing to do.
 pub fn maneuver(prefab: &Prefab, from: usize, to: usize) -> Option<Maneuver> {
-    let (_, taken) = prefab.lanes(from, to)?;
-    let ways: Vec<(usize, f32)> = (0..prefab.nodes.len())
+    let (chain, taken) = prefab.lanes(from, to)?;
+    let ways: Vec<(usize, Vec<usize>)> = (0..prefab.nodes.len())
         .filter(|&end| end != from && end != to)
-        .filter_map(|end| prefab.lanes(from, end).map(|(_, length)| (end, length)))
+        .filter_map(|end| prefab.lanes(from, end).map(|(chain, _)| (end, chain)))
         .collect();
     if ways.is_empty() {
         return None;
@@ -479,9 +482,23 @@ pub fn maneuver(prefab: &Prefab, from: usize, to: usize) -> Option<Maneuver> {
     let way_in = prefab.nodes[from].direction;
     let turn_to = |end: usize| signed_angle(way_in, prefab.nodes[end].direction.map(|d| -d));
     let angle = turn_to(to);
-    if prefab.has_ring() {
-        let nearer = ways.iter().filter(|&&(_, length)| length < taken).count();
-        return Some(Maneuver { turn: Turn::Roundabout((nearer + 1).min(u8::MAX as usize) as u8), angle });
+    if let Some(round) = round(prefab, &chain) {
+        // The exits passed before it: each other way out that leaves the ring sooner (two parting after the ring are one).
+        let mut before: Vec<f32> = ways
+            .iter()
+            .filter_map(|(_, way)| self::round(prefab, way))
+            .map(|other| other.leaves)
+            .filter(|&leaves| leaves < round.leaves - SAME_EXIT)
+            .collect();
+        before.sort_by(f32::total_cmp);
+        before.dedup_by(|a, b| (*a - *b).abs() < SAME_EXIT);
+        // Long roads to and from it bend on their way: where the exit is, is seen from the ring then.
+        let angle = if round.enters.max(taken - round.leaves) > LARGE / 2.0 { round.angle } else { angle };
+        return Some(Maneuver { turn: Turn::Roundabout((before.len() + 1).min(u8::MAX as usize) as u8), angle });
+    }
+    if taken > LARGE {
+        let others: Vec<usize> = ways.iter().map(|&(end, _)| end).collect();
+        return along_the_way(prefab, from, to, &others);
     }
     let other = ways
         .iter()
@@ -528,6 +545,130 @@ pub fn maneuver(prefab: &Prefab, from: usize, to: usize) -> Option<Maneuver> {
         _ => Turn::UTurn,
     };
     Some(Maneuver { turn, angle })
+}
+
+/// A way through a junction longer than this (metres) may pass several places to choose at: the way in and the way out don't
+/// tell what to do there. (A motorway's exit through a loop leaves to the right and comes out heading left.)
+const LARGE: f32 = 120.0;
+/// Two ways out of a roundabout leaving its ring this near each other (metres along it) are one exit.
+const SAME_EXIT: f32 = 6.0;
+
+/// A way round a roundabout: how far along the way it comes on the ring and leaves it, and how far round it goes (degrees
+/// from straight on, right positive), from the ring's middle.
+struct Round {
+    enters: f32,
+    leaves: f32,
+    angle: f32,
+}
+
+/// The roundabout `chain` (lanes one after another) goes round, the first on it; `None` where it's on none.
+fn round(prefab: &Prefab, chain: &[usize]) -> Option<Round> {
+    let (first, points) = chain.iter().enumerate().find_map(|(at, &curve)| Some((at, prefab.ring(curve)?)))?;
+    // On the ring for as long as its lanes are: a ring's lanes all lead back to themselves.
+    let on = chain[first..].iter().take_while(|&&curve| prefab.ring(curve).is_some()).count();
+    let last = first + on - 1;
+    let length = |curves: &[usize]| curves.iter().map(|&curve| prefab.curves[curve].length).sum::<f32>();
+    let middle = points.iter().fold([0.0, 0.0], |sum, p| [sum[0] + p[0], sum[1] + p[1]]);
+    let middle = [middle[0] / points.len() as f32, middle[1] / points.len() as f32];
+    let (inward, outward) = (prefab.curves[chain[first]].start, prefab.curves[chain[last]].end);
+    let angle = signed_angle(
+        [middle[0] - inward[0], middle[1] - inward[1]],
+        [outward[0] - middle[0], outward[1] - middle[1]],
+    );
+    Some(Round { enters: length(&chain[..first]), leaves: length(&chain[..=last]), angle })
+}
+
+/// How far beside each other (metres) two ways are still one road: its lanes.
+const TOGETHER: f32 = 10.0;
+/// From where to where a way's turn at a place is measured, metres before and after it.
+const BEFORE: f32 = 15.0;
+const AFTER: f32 = 45.0;
+
+/// What there is to do on the way from `from` to `to` through a large junction, its other ways out being at `others`:
+/// where each of those parts from it, which of the two goes on and which leaves, and to which side. The first place with
+/// something to do; `None` where the way taken simply goes on past them all.
+fn along_the_way(prefab: &Prefab, from: usize, to: usize, others: &[usize]) -> Option<Maneuver> {
+    let taken = prefab.path(from, to)?;
+    let mut found: Option<(f32, Maneuver)> = None;
+    for &end in others {
+        let Some(other) = prefab.path(from, end) else { continue };
+        // As far as the two run side by side.
+        let Some(parts) = (0..taken.len()).find(|&at| nearest(&other, taken[at]).0 > TOGETHER) else { continue };
+        let along: f32 = taken[..=parts].windows(2).map(|pair| distance(pair[0], pair[1])).sum();
+        let beside = nearest(&other, taken[parts]).1;
+        // By the time they're that far apart, they've parted for a while.
+        let way_in = heading(&taken, along - TOGETHER * 3.0 - BEFORE);
+        let turned = |path: &[Point], at: f32| signed_angle(way_in, heading(path, at + AFTER));
+        let (angle, on) = (turned(&taken, along), turned(&other, beside));
+        if angle.abs() < STRAIGHT && angle.abs() + 5.0 < on.abs() {
+            continue;
+        }
+        let lanes = |end: usize| prefab.nodes[end].curves_out.len();
+        let right = angle > on;
+        let turn = if angle.abs() < FORK_TAKEN && on.abs() < FORK_OTHER {
+            match (lanes(to).cmp(&lanes(end)), on.abs() + 5.0 < angle.abs()) {
+                (Ordering::Greater, _) => continue,
+                (Ordering::Less, _) | (Ordering::Equal, true) => {
+                    if right { Turn::ExitRight } else { Turn::ExitLeft }
+                }
+                (Ordering::Equal, false) => {
+                    if right { Turn::KeepRight } else { Turn::KeepLeft }
+                }
+            }
+        } else {
+            match (angle.abs(), angle > 0.0) {
+                (a, _) if a < STRAIGHT => continue,
+                (a, true) if a < SLIGHT => Turn::SlightRight,
+                (a, false) if a < SLIGHT => Turn::SlightLeft,
+                (a, true) if a < TURN => Turn::Right,
+                (a, false) if a < TURN => Turn::Left,
+                (a, true) if a < SHARP => Turn::SharpRight,
+                (a, false) if a < SHARP => Turn::SharpLeft,
+                _ => Turn::UTurn,
+            }
+        };
+        if found.as_ref().is_none_or(|(first, _)| along < *first) {
+            found = Some((along, Maneuver { turn, angle }));
+        }
+    }
+    found.map(|(_, maneuver)| maneuver)
+}
+
+/// How far `at` is from the line `path`, and how far along it the place nearest it is.
+fn nearest(path: &[Point], at: Point) -> (f32, f32) {
+    let (mut best, mut along) = ((f32::MAX, 0.0), 0.0);
+    for pair in path.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let length = distance(a, b);
+        let share = if length > 0.0 {
+            (((at[0] - a[0]) * (b[0] - a[0]) + (at[1] - a[1]) * (b[1] - a[1])) / (length * length)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let away = distance(at, [a[0] + (b[0] - a[0]) * share, a[1] + (b[1] - a[1]) * share]);
+        if away < best.0 {
+            best = (away, along + length * share);
+        }
+        along += length;
+    }
+    best
+}
+
+/// The way `path` runs `along` metres from its start (at its first or last stretch, before or past it).
+fn heading(path: &[Point], along: f32) -> Point {
+    let (mut gone, mut way) = (0.0, [0.0, -1.0]);
+    for pair in path.windows(2) {
+        let length = distance(pair[0], pair[1]);
+        if length <= 0.01 {
+            continue;
+        }
+        way = [(pair[1][0] - pair[0][0]) / length, (pair[1][1] - pair[0][1]) / length];
+        gone += length;
+        if gone > along {
+            break;
+        }
+    }
+    way
 }
 
 /// The turn from the way `from` to the way `to` (unit directions on the ground, x east and z south),
@@ -593,7 +734,7 @@ fn barriers_along(
     prefab: &Prefab,
     chain: &[usize],
     path: &[Point],
-    barriers: &std::collections::HashSet<u64>,
+    barriers: &crate::fast::HashSet<u64>,
 ) -> Option<[f32; 2]> {
     let shares = shares_along(path);
     let mut found: Option<[f32; 2]> = None;
@@ -791,10 +932,89 @@ mod tests {
                 (ring[3], west, vec![]),
             ],
         );
-        assert!(roundabout.has_ring());
+        assert!(roundabout.ring(1).is_some() && roundabout.ring(0).is_none());
         assert_eq!(turn(&roundabout, 0, 1), Some(Turn::Roundabout(1)));
         assert_eq!(turn(&roundabout, 0, 2), Some(Turn::Roundabout(2)));
         assert_eq!(turn(&roundabout, 0, 3), Some(Turn::Roundabout(3)));
+    }
+
+    /// A motorway heading north under a roundabout: its slip road up to it, the roundabout's exits east and west, and
+    /// another slip road from it back onto the motorway's far end.
+    fn interchange() -> Prefab {
+        let (south, north) = ([0.0, 400.0], [0.0, -400.0]);
+        let ring = [[40.0, 25.0], [65.0, 0.0], [40.0, -25.0], [15.0, 0.0]];
+        let (east, west) = ([300.0, 0.0], [-300.0, 0.0]);
+        prefab(
+            &[(south, [0.0, -1.0]), (north, [0.0, 1.0]), (east, [-1.0, 0.0]), (west, [1.0, 0.0])],
+            &[
+                (south, [0.0, 250.0], vec![2, 3]),            // 0, 1: two lanes in
+                ([1.0, 400.0], [1.0, 250.0], vec![2, 3]),
+                ([0.0, 250.0], north, vec![]),                // 2: on under it
+                ([0.0, 250.0], [38.0, 60.0], vec![4]),        // 3: the slip road
+                ([38.0, 60.0], ring[0], vec![5]),
+                (ring[0], ring[1], vec![6, 9]),               // 5 to 8: round it
+                (ring[1], ring[2], vec![7]),
+                (ring[2], ring[3], vec![8, 10]),
+                (ring[3], ring[0], vec![5]),
+                (ring[1], east, vec![]),                      // 9: out east
+                (ring[2], [38.0, -60.0], vec![11, 12]),       // 10: out north, then the motorway or on west
+                ([38.0, -60.0], north, vec![]),
+                ([38.0, -60.0], west, vec![]),
+            ],
+        )
+    }
+
+    #[test]
+    fn the_motorway_under_a_roundabout_is_no_roundabout() {
+        let interchange = interchange();
+        // Straight on along it: nothing to do, whatever is over it.
+        assert_eq!(turn(&interchange, 0, 1), None);
+        // Off it and round: the exits in turn, however long the roads from them are.
+        assert_eq!(turn(&interchange, 0, 2), Some(Turn::Roundabout(1)));
+        assert_eq!(turn(&interchange, 0, 3), Some(Turn::Roundabout(2)));
+    }
+
+    #[test]
+    fn an_avenue_with_turning_places_is_no_roundabout() {
+        // North along one side, back along the other, a way across at either end: its lanes lead round, but it's a street.
+        let (south, north, off) = ([10.0, 200.0], [10.0, -200.0], [60.0, -60.0]);
+        let avenue = prefab(
+            &[(south, [0.0, -1.0]), (north, [0.0, 1.0]), (off, [-1.0, 0.0])],
+            &[
+                (south, [10.0, 100.0], vec![1]),
+                ([10.0, 100.0], [10.0, -100.0], vec![2, 3, 6]),
+                ([10.0, -100.0], north, vec![]),
+                ([10.0, -100.0], [-10.0, -100.0], vec![4]),
+                ([-10.0, -100.0], [-10.0, 100.0], vec![5]),
+                ([-10.0, 100.0], [10.0, 100.0], vec![1]),
+                ([10.0, -100.0], off, vec![]),
+            ],
+        );
+        assert!(avenue.ring(1).is_none());
+        assert_eq!(turn(&avenue, 0, 1), None);
+    }
+
+    #[test]
+    fn a_loop_off_the_motorway_is_an_exit_to_its_side() {
+        // Off to the right and round a loop, out heading west: "exit right", not "turn left".
+        let (south, north, west) = ([0.0, 300.0], [0.0, -500.0], [-300.0, -30.0]);
+        let cloverleaf = prefab(
+            &[(south, [0.0, -1.0]), (north, [0.0, 1.0]), (west, [1.0, 0.0])],
+            &[
+                (south, [0.0, 100.0], vec![2, 3]),
+                ([1.0, 300.0], [1.0, 100.0], vec![2, 3]),
+                ([0.0, 100.0], north, vec![]),
+                ([0.0, 100.0], [20.0, 20.0], vec![4]),
+                ([20.0, 20.0], [60.0, -20.0], vec![5]),
+                ([60.0, -20.0], [100.0, -40.0], vec![6]),
+                ([100.0, -40.0], [90.0, -90.0], vec![7]),
+                ([90.0, -90.0], [40.0, -60.0], vec![8]),
+                ([40.0, -60.0], west, vec![]),
+                ([0.5, 100.0], north, vec![]),
+            ],
+        );
+        assert_eq!(turn(&cloverleaf, 0, 2), Some(Turn::ExitRight));
+        assert_eq!(turn(&cloverleaf, 0, 1), None);
     }
 
     #[test]

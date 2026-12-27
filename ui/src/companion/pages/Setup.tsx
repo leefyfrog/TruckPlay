@@ -1,16 +1,17 @@
 import { useEffect, useState } from 'react'
 import { Button, Checking, Group, Note, Panel, Row, Status, Tick } from '../room/parts'
 import { banner, explain, gameSummary, useGameRunning, useWords } from '../room/room'
+import { Checklist } from './Checklist'
 import { ownName } from '../languages'
 import { GLOW, useScreen, useScreenAt } from '../room/screen'
 import { checkGame, GAME_KINDS, GAME_NAMES, type GameInfo, type InstallReport, installIntoGame } from '../setup'
 import { allChecked, type PageProps, useGameCheck } from './page'
 
 /**
- * Where WestPlay is installed and how to put it right: each game it's in (ETS2's, ATS's), the plugin as it is
+ * Where TruckPlay is installed and how to put it right: each game it's in (ETS2's, ATS's), the plugin as it is
  * there, and a reinstall into each (the onboarding's install, again, while the games are closed); and a game found
  * but not set up (ATS beside an ETS2 set up before it), to install into. On the room's
- * screen, the checks' scan while the games are looked at, and WestPlay booting again after a reinstall.
+ * screen, the checks' scan while the games are looked at, and TruckPlay booting again after a reinstall.
  */
 export function Setup(props: PageProps) {
   const { setup, refreshSetup, cw, checked, uninstall, tutorial, chooseLanguage, settings } = props
@@ -78,8 +79,17 @@ export function Setup(props: PageProps) {
       setInstallError(explain(words, e))
     } finally {
       setInstalling(false)
+      props.installed.again()
+      props.repaired()
     }
   }
+  // The warning's Fix it: at once, the game closed.
+  const { repairing } = props
+  useEffect(() => {
+    if (repairing && running === false && !installing) void reinstall(false, games.length > 0 ? games : notSetUp)
+    // Once, as it's asked.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [repairing, running])
 
   // The report that says what to do now: the first game's not done.
   const waiting =
@@ -99,6 +109,7 @@ export function Setup(props: PageProps) {
         )
       }
     >
+      <Checklist checked={props.installed} place={4} />
       {games.map((game, at) => (
         <GameSetUp
           key={game.dir}
@@ -153,7 +164,7 @@ export function Setup(props: PageProps) {
       <Group place={4 + games.length + notSetUp.length}>
         <Row
           title={w.language}
-          value={settings.settings?.language ? ownName(settings.settings.language) : w.languageAutomatic}
+          value={ownName(settings.settings?.language ?? 'en_us')}
           link
           onClick={chooseLanguage}
         />
@@ -164,7 +175,7 @@ export function Setup(props: PageProps) {
   )
 }
 
-/** One game set up: its folder and version, WestPlay's plugin in it, and what its check found wrong. Titled with
+/** One game set up: its folder and version, TruckPlay's plugin in it, and what its check found wrong. Titled with
  * its name when there are two. */
 function GameSetUp({
   game,

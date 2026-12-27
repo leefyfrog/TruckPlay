@@ -1,10 +1,11 @@
-//! WestPlay app: the companion window (Tauri) plus the in-cabin UI host on its own thread.
+//! TruckPlay app: the companion window (Tauri) plus the in-cabin UI host on its own thread.
 
 // No console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod customize;
 mod maps;
+mod report;
 mod setup;
 mod update;
 
@@ -15,22 +16,23 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use setup::SetupStore;
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindow};
-use westplay_host::maps::SetUpGame;
-use westplay_host::settings::{Settings, SettingsFile, SharedSettings};
-use westplay_host::{
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindow, WindowEvent};
+use truckplay_host::maps::SetUpGame;
+use truckplay_host::settings::{Options, Settings, SettingsFile, SharedSettings};
+use truckplay_host::{
     AccountAction, AccountRequests, BrowserGone, Config, Content, OpenRequest, SCREEN_HEIGHT, SCREEN_WIDTH, Status,
 };
+use truckplay_setup::autostart;
 
 struct Host {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
-/// Requests from the companion window to open or close WestPlay on the truck's screen (the cabin page owns
-/// that state, which it also changes itself: its sidebar's truck button, its WestPlay button, the interaction
+/// Requests from the companion window to open or close TruckPlay on the truck's screen (the cabin page owns
+/// that state, which it also changes itself: its sidebar's truck button, its TruckPlay button, the interaction
 /// key and W; the host reports it back in its status).
-struct WestplayOpen(Arc<OpenRequest>);
+struct TruckplayOpen(Arc<OpenRequest>);
 
 /// The companion's sign-ins and sign-outs (YouTube, Spotify, Apple Music), for the host.
 struct Accounts(Arc<AccountRequests>);
@@ -47,11 +49,71 @@ const SHOW_ANYWAY: Duration = Duration::from_secs(8);
 
 /// The companion's page has drawn its first screen: the window shows.
 #[tauri::command]
-fn companion_ready(window: WebviewWindow) {
-    if !window.is_visible().unwrap_or(false) {
-        westplay_host::startup::mark("app: window shown");
-        let _ = window.show();
-        let _ = window.set_focus();
+fn companion_ready(window: WebviewWindow, store: State<SettingsStore>) {
+    show_first(&window, &store.shared.get().options);
+}
+
+/// The window's first showing: as it is, minimized, or (started minimized with the tray) not at all.
+fn show_first(window: &WebviewWindow, options: &Options) {
+    static SHOWN: AtomicBool = AtomicBool::new(false);
+    if SHOWN.swap(true, Ordering::AcqRel) || window.is_visible().unwrap_or(false) {
+        return;
+    }
+    truckplay_host::startup::mark("app: window shown");
+    if options.start_minimized || std::env::args().any(|argument| argument == autostart::ARGUMENT) {
+        if !options.tray {
+            let _ = window.minimize();
+        }
+        return;
+    }
+    show(window);
+}
+
+/// The companion's warning brings its window up, wherever it was put away.
+#[tauri::command]
+fn show_window(window: WebviewWindow) {
+    show(&window);
+}
+
+/// Brings the window up, from the tray or the taskbar.
+fn show(window: &WebviewWindow) {
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+}
+
+/// TruckPlay's icon in the tray by the clock, there while the player wants it: a click opens the window, its menu opens
+/// it or quits.
+const TRAY: &str = "truckplay";
+
+fn make_tray(app: &AppHandle, shown: bool) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    let open = MenuItem::with_id(app, "open", "Open TruckPlay", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let mut tray = TrayIconBuilder::with_id(TRAY)
+        .tooltip("TruckPlay")
+        .menu(&Menu::with_items(app, &[&open, &quit])?)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => show_main(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                show_main(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?.set_visible(shown)
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        show(&window);
     }
 }
 
@@ -59,17 +121,18 @@ fn companion_ready(window: WebviewWindow) {
 /// yes while the window comes up behind another.
 #[tauri::command]
 fn window_in_front(window: WebviewWindow) -> bool {
-    window.hwnd().is_ok_and(|window| westplay_host::in_front(window.0 as isize))
+    window.hwnd().is_ok_and(|window| truckplay_host::in_front(window.0 as isize))
 }
 
 /// The companion's page held its room still, or set it going again: for a log to tell what the room cost.
 #[tauri::command]
-fn room_held(held: bool) {
-    westplay_host::log!("companion: {}", if held { "behind, its room held still" } else { "in front, its room going" });
+fn room_held(held: bool, window: WebviewWindow) {
+    let _ = window.with_webview(move |webview| truckplay_host::light::rest_window(&webview.controller(), held));
+    truckplay_host::log!("companion: {}", if held { "behind, its room held still" } else { "in front, its room going" });
 }
 
 #[tauri::command]
-fn set_westplay_open(open: bool, request: State<WestplayOpen>) {
+fn set_truckplay_open(open: bool, request: State<TruckplayOpen>) {
     request.0.request(open);
 }
 
@@ -127,48 +190,78 @@ fn apple_music_check(accounts: State<Accounts>) {
     accounts.0.apple_music.request(AccountAction::Check);
 }
 
-/// The maker's Kreosus page, where players support WestPlay's development.
-const SUPPORT_PAGE: &str = "https://kreosus.com/enes-less";
+/// Opens a web app's (Twitch, Kick, Vimeo, Instagram, Facebook) sign-in in a window on the desktop.
+#[tauri::command]
+fn web_app_sign_in(app: String, accounts: State<Accounts>) {
+    if let Some(request) = accounts.0.web_app(&app) {
+        request.request(AccountAction::SignIn);
+    }
+}
+
+/// Signs a web app out.
+#[tauri::command]
+fn web_app_sign_out(app: String, accounts: State<Accounts>) {
+    if let Some(request) = accounts.0.web_app(&app) {
+        request.request(AccountAction::SignOut);
+    }
+}
+
+/// The maker's Kreosus page, where players support TruckPlay's development.
+const SUPPORT_PAGE: &str = "https://kreosus.com/leefyfrog";
 
 /// Opens the support page (Support me) in the player's browser. The address is fixed here, so the companion
 /// can't open any other.
 #[tauri::command]
 fn open_support_page() {
-    westplay_host::browser::open(SUPPORT_PAGE);
+    truckplay_host::browser::open(SUPPORT_PAGE);
 }
 
-/// WestPlay's pages elsewhere, at the foot of the companion's list.
+/// TruckPlay's pages elsewhere, at the foot of the companion's list.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Social {
-    YouTube,
-    Discord,
     Patreon,
 }
 
-/// Opens one of WestPlay's pages elsewhere (its YouTube channel, its Discord, its Patreon) in the player's browser.
+/// Opens one of TruckPlay's pages elsewhere (its Patreon) in the player's browser.
 /// The addresses are fixed here, as the support page's.
 #[tauri::command]
 fn open_social(site: Social) {
-    westplay_host::browser::open(match site {
-        Social::YouTube => "https://www.youtube.com/@tyraness",
-        Social::Discord => "https://discord.com/invite/Jt34SmwU6",
-        Social::Patreon => "https://www.patreon.com/c/westmods",
+    truckplay_host::browser::open(match site {
+        Social::Patreon => "https://patreon.com/LizTruckPlay",
     });
 }
 
-/// Where this run's `app.log` is (the About page): Documents\WestPlay\logs, or WestPlay's own data folder where
+/// Where this run's `app.log` is (the About page): Documents\TruckPlay\logs, or TruckPlay's own data folder where
 /// Documents refused it; `None` if it couldn't be made.
 #[tauri::command]
 fn app_log_place() -> Option<String> {
-    westplay_host::log::place().map(|path| path.display().to_string())
+    truckplay_host::log::place().map(|path| path.display().to_string())
 }
 
 /// A keyboard key's name for the player's keyboard, by its virtual-key code (the keybinds' labels); `None`
 /// for a mouse button or a key without one.
 #[tauri::command]
 fn key_name(key: u32) -> Option<String> {
-    westplay_host::settings::KeyCode::name(key)
+    truckplay_host::settings::KeyCode::name(key)
+}
+
+/// Whether TruckPlay starts with Windows, and having it so or not.
+#[tauri::command]
+fn starts_with_windows() -> bool {
+    std::env::current_exe().is_ok_and(|exe| autostart::on(&exe))
+}
+
+#[tauri::command]
+fn start_with_windows(on: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    autostart::set(&exe, on).map_err(|e| e.to_string())
+}
+
+/// The PC's microphones, for the voice assistant's (Controls).
+#[tauri::command(async)]
+fn microphones() -> Vec<truckplay_host::assistant::Microphone> {
+    truckplay_host::assistant::microphones()
 }
 
 #[tauri::command]
@@ -176,12 +269,15 @@ fn get_settings(store: State<SettingsStore>) -> Settings {
     store.shared.get()
 }
 
-/// Saves new settings and applies them. Values are corrected on the way in (see `westplay_host::settings`);
+/// Saves new settings and applies them. Values are corrected on the way in (see `truckplay_host::settings`);
 /// the settings as saved are returned and announced to every window (`settings-changed`).
 #[tauri::command]
 fn update_settings(settings: Settings, store: State<SettingsStore>, app: AppHandle) -> Result<Settings, String> {
     store.file.save(&settings).map_err(|e| format!("Couldn't save the settings: {e}"))?;
     store.shared.set(settings.clone());
+    if let Some(tray) = app.tray_by_id(TRAY) {
+        let _ = tray.set_visible(settings.options.tray);
+    }
     let _ = app.emit("settings-changed", &settings);
     Ok(settings)
 }
@@ -189,23 +285,29 @@ fn update_settings(settings: Settings, store: State<SettingsStore>, app: AppHand
 fn main() {
     // Started as administrator only to copy the plugin into the game (setup asked for it): that, and done.
     let args: Vec<String> = std::env::args().collect();
-    if let Some(code) = westplay_setup::plugin::run_as_administrator_copy(&args) {
+    if let Some(code) = truckplay_setup::plugin::run_as_administrator_copy(&args) {
         std::process::exit(code);
     }
-    // One WestPlay at a time: a second only says so (held until the app ends). Before the log starts: a second
+    // One TruckPlay at a time: a second only says so (held until the app ends). Before the log starts: a second
     // making the log anew would empty the running one's.
-    let Some(_instance) = westplay_host::Instance::claim() else {
-        westplay_host::tell_already_running();
+    let Some(_instance) = truckplay_host::Instance::claim() else {
+        truckplay_host::tell_already_running();
         return;
     };
-    westplay_host::log::init();
-    westplay_host::startup::mark("app: started");
+    let Some(_old_instance) = truckplay_host::Instance::claim_old() else { return };
+    // Before anything opens a folder of the app's.
+    let taken_over = truckplay_setup::renamed::take_over();
+    truckplay_host::log::init();
+    truckplay_host::startup::mark("app: started");
+    for line in taken_over {
+        truckplay_host::log!("{line}");
+    }
     let open_request = Arc::new(OpenRequest::default());
     let accounts = Arc::new(AccountRequests::default());
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(update::Updates::default())
-        .manage(WestplayOpen(open_request.clone()))
+        .manage(TruckplayOpen(open_request.clone()))
         .manage(Accounts(accounts.clone()))
         .register_asynchronous_uri_scheme_protocol(maps::SCHEME, maps::serve)
         .register_asynchronous_uri_scheme_protocol(maps::CUSTOMIZE_SCHEME, maps::serve_customize)
@@ -213,8 +315,10 @@ fn main() {
             companion_ready,
             window_in_front,
             room_held,
-            set_westplay_open,
+            set_truckplay_open,
             youtube_sign_in,
+            web_app_sign_in,
+            web_app_sign_out,
             youtube_sign_out,
             youtube_check,
             spotify_sign_in,
@@ -226,6 +330,7 @@ fn main() {
             open_support_page,
             open_social,
             app_log_place,
+            report::save_report,
             customize::customize_list,
             customize::add_wallpapers,
             customize::add_icon_set,
@@ -237,11 +342,18 @@ fn main() {
             get_settings,
             update_settings,
             key_name,
+            microphones,
+            starts_with_windows,
+            start_with_windows,
             setup::setup_state,
             setup::game_running,
+            setup::game_graphics,
+            setup::set_game_graphics,
             setup::prepare_maps_again,
             setup::choose_game_folder,
             setup::check_game,
+            setup::check_install,
+            show_window,
             setup::install_into_game,
             setup::finish_setup,
             setup::uninstall_from_game,
@@ -249,24 +361,28 @@ fn main() {
             setup::leave_pc
         ])
         .setup(move |app| {
-            westplay_host::startup::mark("app: window set up");
+            truckplay_host::startup::mark("app: window set up");
             // A page that never says it's ready (it failed to load) still shows, rather than nothing at all.
-            if let Some(window) = app.get_webview_window("main") {
-                std::thread::spawn(move || {
-                    std::thread::sleep(SHOW_ANYWAY);
-                    if !window.is_visible().unwrap_or(true) {
-                        westplay_host::startup::mark("app: window shown without its page ready");
-                        let _ = window.show();
-                    }
-                });
-            }
             let config_dir = app.path().app_config_dir()?;
             let file = SettingsFile::in_dir(&config_dir);
             let shared = Arc::new(SharedSettings::new(file.load()));
+            if let Some(window) = app.get_webview_window("main") {
+                let options = shared.get().options;
+                std::thread::spawn(move || {
+                    std::thread::sleep(SHOW_ANYWAY);
+                    show_first(&window, &options);
+                });
+            }
+            if let Err(error) = make_tray(app.handle(), shared.get().options.tray) {
+                truckplay_host::log!("app: no icon in the tray: {error}");
+            }
+            let handle = app.handle().clone();
+            truckplay_host::when_started_again(move || show_main(&handle));
             let setup = SetupStore::load(&config_dir, app.handle());
             setup::watch_installed_mods(&setup);
+            setup::ready_probe(&setup);
             let customize = customize::Customize {
-                dir: app.path().app_local_data_dir()?.join(westplay_host::customize::FOLDER),
+                dir: app.path().app_local_data_dir()?.join(truckplay_host::customize::FOLDER),
                 changed: Arc::default(),
             };
             let host = start_host(
@@ -284,8 +400,25 @@ fn main() {
             update::watch(app.handle());
             Ok(())
         })
+        // With the tray, closing or minimizing the window leaves TruckPlay running there.
+        .on_window_event(|window, event| {
+            let tray = || {
+                window.app_handle().try_state::<SettingsStore>().is_some_and(|store| store.shared.get().options.tray)
+                    && window.app_handle().tray_by_id(TRAY).is_some()
+            };
+            match event {
+                WindowEvent::CloseRequested { api, .. } if tray() => {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                WindowEvent::Resized(_) if window.is_minimized().unwrap_or(false) && tray() => {
+                    let _ = window.hide();
+                }
+                _ => {}
+            }
+        })
         .build(tauri::generate_context!())
-        .expect("failed to build the WestPlay app");
+        .expect("failed to build the TruckPlay app");
 
     app.run(|app, event| {
         if let RunEvent::Exit = event {
@@ -317,7 +450,7 @@ struct Looks {
 enum Ended {
     Stopped,
     BrowserGone,
-    /// To draw the cab on another GPU (westplay_host::graphics).
+    /// To draw the cab on another GPU (truckplay_host::graphics).
     GpuChanged,
     Failed(String),
 }
@@ -340,20 +473,20 @@ fn start_host(
     let content = cabin_content(app);
     let data_dir = app.path().app_local_data_dir()?;
     let map_builder = setup::map_builder_file(app);
-    westplay_host::log!(
+    truckplay_host::log!(
         "maps: {}",
         map_builder
             .as_ref()
-            .map_or("no map builder: built in WestPlay itself".into(), |file| format!("built by {}", file.display()))
+            .map_or("no map builder: built in TruckPlay itself".into(), |file| format!("built by {}", file.display()))
     );
     let stop = Arc::new(AtomicBool::new(false));
 
     let events = app.clone();
     let thread_stop = stop.clone();
     // The host runs on a thread of its own, started again (on a new thread) if WebView2's browser process
-    // exits under it (westplay_host::BrowserGone): the cabin page comes back rather than staying blank. Not
+    // exits under it (truckplay_host::BrowserGone): the cabin page comes back rather than staying blank. Not
     // endlessly: a browser failing again and again is reported instead.
-    let thread = std::thread::Builder::new().name("westplay-host-supervisor".into()).spawn(move || {
+    let thread = std::thread::Builder::new().name("truckplay-host-supervisor".into()).spawn(move || {
         let mut restarts: Vec<Instant> = Vec::new();
         loop {
             let (content, data_dir) = (content.clone(), data_dir.clone());
@@ -362,7 +495,7 @@ fn start_host(
             let status_events = events.clone();
             let (settings_events, settings_dir) = (events.clone(), looks.config_dir.clone());
             let customize_changed = looks.customize_changed.clone();
-            let run = std::thread::Builder::new().name("westplay-host".into()).spawn(move || {
+            let run = std::thread::Builder::new().name("truckplay-host".into()).spawn(move || {
                 let config = Config {
                     width: SCREEN_WIDTH,
                     height: SCREEN_HEIGHT,
@@ -379,16 +512,16 @@ fn start_host(
                     // The cab's own Settings changed one (its wallpaper): kept, and the companion told.
                     on_settings: Box::new(move |settings| {
                         if let Err(error) = SettingsFile::in_dir(&settings_dir).save(settings) {
-                            westplay_host::log!("[settings] couldn't save the cab's change: {error}");
+                            truckplay_host::log!("[settings] couldn't save the cab's change: {error}");
                         }
                         let _ = settings_events.emit("settings-changed", settings);
                     }),
                     customize_changed,
                 };
-                match westplay_host::run(config, stop) {
+                match truckplay_host::run(config, stop) {
                     Ok(()) => Ended::Stopped,
                     Err(e) if e.is::<BrowserGone>() => Ended::BrowserGone,
-                    Err(e) if e.is::<westplay_host::graphics::GpuChanged>() => Ended::GpuChanged,
+                    Err(e) if e.is::<truckplay_host::graphics::GpuChanged>() => Ended::GpuChanged,
                     Err(e) => Ended::Failed(e.to_string()),
                 }
             });
@@ -403,7 +536,7 @@ fn start_host(
                 // Started again on the other GPU once the browsers have gone (one still running would refuse
                 // the new arguments). Not counted as a failure.
                 Ended::GpuChanged => {
-                    westplay_host::wait_for_browsers(BROWSERS_GOING);
+                    truckplay_host::wait_for_browsers(BROWSERS_GOING);
                     continue;
                 }
                 Ended::BrowserGone => {
@@ -419,8 +552,8 @@ fn start_host(
                 Ended::Failed(error) => error,
             };
             // In the log too: shown only, a player's said nothing of it (2026-11-11).
-            westplay_host::log!("WestPlay engine stopped: {error}");
-            let status = Status { error: Some(format!("WestPlay engine stopped: {error}")), ..Default::default() };
+            truckplay_host::log!("TruckPlay engine stopped: {error}");
+            let status = Status { error: Some(format!("TruckPlay engine stopped: {error}")), ..Default::default() };
             let _ = events.emit("host-status", &status);
             return;
         }

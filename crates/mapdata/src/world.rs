@@ -1,7 +1,8 @@
 //! The whole map of a game: its sectors' items and nodes, and the definitions they refer to (road looks,
 //! prefab models, cities).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
+use crate::fast::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -60,7 +61,7 @@ pub struct RoadLook {
     pub invisible: bool,
     /// Private: every lane of it `traffic_lane.no_vehicles` (`road.template48`, "it road 1 minim"; `road.blkw1mdc`, "blkw
     /// road 1 minim dirt center"), the game's `traffic_rule.private_area`, as depots', hotels' and service areas' ways in
-    /// are. Drawn; routes only go along it to reach what's on it, or to leave it (owner 2026-10-22: WestPlay's routes went
+    /// are. Drawn; routes only go along it to reach what's on it, or to leave it (owner 2026-10-22: TruckPlay's routes went
     /// through where the game's GPS never goes).
     pub no_vehicles: bool,
 }
@@ -522,7 +523,7 @@ pub fn load_drawn_map_telling(
 
 /// Every node an item names: its ends, its points, the node it stands at.
 fn used_nodes(items: &[Item]) -> HashSet<u64> {
-    let mut used = HashSet::new();
+    let mut used = HashSet::default();
     for item in items {
         match &item.data {
             ItemData::Road { start_node, end_node, .. }
@@ -557,13 +558,13 @@ fn read_map(
     progress: &mut dyn FnMut(f32),
 ) -> Result<Map, MapError> {
     let dir = format!("/map/{name}");
-    let (mut items, mut nodes, mut road_terrain) = (Vec::new(), ReadNodes::default(), HashMap::new());
-    let mut prefab_data = HashMap::new();
+    let (mut items, mut nodes, mut road_terrain) = (Vec::new(), ReadNodes::default(), HashMap::default());
+    let mut prefab_data = HashMap::default();
     let (mut models, mut walls) = (Vec::new(), Vec::new());
     // Which sector each road's and prefab's uid came from: one in two sectors (two maps' items sharing a uid) keeps the
     // later's terrain and data alone, keyed by uid. None in the game's map or ProMods' with its add-ons (7 million
     // items, examples/item_lengths 2026-11-12); one found is named (the review of 2026-11-11, minor 22).
-    let mut data_from: HashMap<u64, String> = HashMap::new();
+    let mut data_from: HashMap<u64, String> = HashMap::default();
     let sectors: Vec<String> = files.list(&dir)?.into_iter().filter(|file| file.ends_with(".base")).collect();
     let sector_count = sectors.len();
     let mut told = 0;
@@ -696,7 +697,7 @@ fn add_sector(
     parts: Vec<sector::Sector>,
     keep: impl Fn(&Item) -> Keep,
 ) {
-    let mut renamed: HashMap<u64, u64> = HashMap::new();
+    let mut renamed: HashMap<u64, u64> = HashMap::default();
     for node in parts.iter().flat_map(|part| &part.nodes) {
         let elsewhere = nodes.get(node.uid).is_some_and(|earlier| {
             (earlier.position[0] - node.position[0]).hypot(earlier.position[2] - node.position[2]) > SECTOR_SIZE
@@ -805,7 +806,7 @@ pub fn load_sectors(files: &GameFiles, name: &str, sectors: &BTreeSet<(i32, i32)
         add_sector(&mut kept, &mut nodes, &file, parts, |_| Keep::Item);
     }
     let nodes = nodes.into_map(|_| true);
-    Ok(Map { items, nodes, road_terrain: HashMap::new(), prefab_data: HashMap::new(), models: Vec::new(), walls: Vec::new() })
+    Ok(Map { items, nodes, road_terrain: HashMap::default(), prefab_data: HashMap::default(), models: Vec::new(), walls: Vec::new() })
 }
 
 /// A sector file, or `None` if the sector doesn't have it.
@@ -823,7 +824,7 @@ pub struct Prefabs<'a> {
 
 impl<'a> Prefabs<'a> {
     pub fn new(files: &'a GameFiles, definitions: &'a Definitions) -> Self {
-        Self { files, definitions, cache: HashMap::new() }
+        Self { files, definitions, cache: HashMap::default() }
     }
 
     /// The definitions the prefabs are read with.
@@ -926,8 +927,8 @@ mod tests {
         let map = Map {
             items,
             nodes: nodes.into_map(|_| true),
-            road_terrain: HashMap::new(),
-            prefab_data: HashMap::new(),
+            road_terrain: HashMap::default(),
+            prefab_data: HashMap::default(),
             models: Vec::new(),
             walls: Vec::new(),
         };

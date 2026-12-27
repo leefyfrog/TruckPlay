@@ -14,6 +14,19 @@ export const TRACK_CHANGE_MS = 480
 
 export type ChangeDirection = 'forward' | 'backward'
 
+/** How long after Previous was pressed a new track is taken for the one before, ms (a player on the web takes a while). */
+const BACK_MS = 4000
+let backAt = -Infinity
+
+/** Previous (`true`) or Next pressed: which way the track that comes slides. */
+export function pressedBack(back: boolean, now = performance.now()): void {
+  backAt = back ? now : -Infinity
+}
+
+export function changeDirection(now = performance.now()): ChangeDirection {
+  return now - backAt < BACK_MS ? 'backward' : 'forward'
+}
+
 /** Identifies a track: a different key is a different track (the same song from another app included). */
 export function trackKey(source: MediaSource): string {
   return [source.id, source.title, source.artist, source.album].join('\n')

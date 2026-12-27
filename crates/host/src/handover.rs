@@ -10,14 +10,21 @@
 
 use std::collections::HashSet;
 
-/// The most waypoints put in to hold the game to a route: the most the game takes, ten with the destination
-/// (owner 2026-10-21).
-pub const MOST_VIAS: usize = westplay_shared::MAX_VIAS;
+/// The most waypoints put in to hold the game to a route picked instead of the first one offered: they show on the game's
+/// own map (owner 2026-12-26: a destination set was several waypoints there instead of one).
+pub const MOST_VIAS: usize = 3;
+const _: () = assert!(MOST_VIAS <= truckplay_shared::MAX_VIAS);
+
+/// The most for the route at `index` of those offered: none for the first, which is only where to go, the way there the
+/// game's.
+pub fn most_vias(index: usize) -> usize {
+    if index == 0 { 0 } else { MOST_VIAS }
+}
 /// How many nodes past the stretch the game avoids a road piece for a waypoint is looked for, when the
 /// stretch has none.
 const MIDDLE_WITHIN: usize = 12;
 
-/// Whether a node of the route is on road pieces alone (`westplay_mapdata::routing::Graph::road_piece`: every
+/// Whether a node of the route is on road pieces alone (`truckplay_mapdata::routing::Graph::road_piece`: every
 /// way to and from it a road the player sees): the only nodes a waypoint goes on, and the only ones the
 /// game's route is compared on. Anything else (a junction's edge or inside, an invisible road) is `No`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,13 +65,15 @@ pub struct Handover {
     holds: Vec<Hold>,
     along: Vec<f32>,
     handed: Vec<u64>,
+    /// The most waypoints it may be handed ([`most_vias`]).
+    most: usize,
     phase: Phase,
 }
 
 impl Handover {
     /// The route picked: its map nodes in order, where a waypoint can hold the game at each, and where each is
     /// ([x, z], m). The game is first handed none.
-    pub fn new(picked: Vec<u64>, holds: Vec<Hold>, positions: &[[f32; 2]]) -> Self {
+    pub fn new(picked: Vec<u64>, holds: Vec<Hold>, positions: &[[f32; 2]], most: usize) -> Self {
         let along = if positions.len() == picked.len() {
             let mut total = 0.0;
             let mut along = Vec::with_capacity(positions.len());
@@ -79,12 +88,17 @@ impl Handover {
             // Where they are unknown: each node a step on.
             (0..picked.len()).map(|at| at as f32).collect()
         };
-        Self { picked, holds, along, handed: Vec::new(), phase: Phase::Holding { pruned: false } }
+        Self { picked, holds, along, handed: Vec::new(), most, phase: Phase::Holding { pruned: false } }
     }
 
     /// The route picked.
     pub fn picked(&self) -> &[u64] {
         &self.picked
+    }
+
+    /// Whether the way there is left to the game: it's done once the game has the destination.
+    pub fn only_the_place(&self) -> bool {
+        self.most == 0
     }
 
     /// The waypoints to hand the game (and last handed it), in the order the route reaches them.
@@ -149,7 +163,7 @@ impl Handover {
     /// Where the game leaves the route picked: one more waypoint to hold it there, or it won't be held.
     fn hold(&mut self, game: &[u64]) -> Step {
         let Some(parts) = self.parting(game) else { return Step::Follows };
-        if self.handed.len() >= MOST_VIAS {
+        if self.handed.len() >= self.most {
             return Step::GivesUp;
         }
         let Some(via) = self.holding_at(parts, game) else { return Step::GivesUp };
@@ -204,7 +218,7 @@ mod tests {
     fn route(count: u64) -> Handover {
         let picked: Vec<u64> = (1..=count).collect();
         let positions: Vec<[f32; 2]> = (0..count).map(|at| [at as f32 * 100.0, 0.0]).collect();
-        Handover::new(picked, vec![Hold::Road; count as usize], &positions)
+        Handover::new(picked, vec![Hold::Road; count as usize], &positions, MOST_VIAS)
     }
 
     /// The game's way along `picked` but around the nodes in `avoids`: each avoided run replaced by a node of
@@ -273,7 +287,7 @@ mod tests {
         // The stretch avoided, 2 to 5 (100 m, 200 m, 1.1 km, 1.2 km; back on at 6, 1.3 km): its middle
         // (700 m) is nearest 4.
         let positions = [[0.0, 0.0], [100.0, 0.0], [200.0, 0.0], [1100.0, 0.0], [1200.0, 0.0], [1300.0, 0.0]];
-        let mut handover = Handover::new((1..=6).collect(), vec![Hold::Road; 6], &positions);
+        let mut handover = Handover::new((1..=6).collect(), vec![Hold::Road; 6], &positions, MOST_VIAS);
         assert_eq!(handover.read(&[1, 9, 6]), Step::Hold { parts: 1, via: 3 });
     }
 
@@ -284,19 +298,19 @@ mod tests {
         // The game avoids 3 to 6, back on at 7: of the stretch only 4 is a road piece (3, 5 and 6 a junction's
         // edges and inside): the waypoint goes there, though 5 is nearer the middle.
         let holds = [Road, Road, No, Road, No, No, Road];
-        let mut handover = Handover::new((1..=7).collect(), holds.to_vec(), &positions[..7]);
+        let mut handover = Handover::new((1..=7).collect(), holds.to_vec(), &positions[..7], MOST_VIAS);
         assert_eq!(handover.read(&[1, 2, 9, 7]), Step::Hold { parts: 3, via: 3 });
         assert_eq!(handover.handed(), [4]);
         // Its road piece already handed and still avoided (the game reaches the waypoint without passing it):
         // the next road piece after the stretch, never anything else.
         let holds = [Road, Road, No, Road, No, No, Road, Road];
-        let mut handover = Handover::new((1..=8).collect(), holds.to_vec(), &positions);
+        let mut handover = Handover::new((1..=8).collect(), holds.to_vec(), &positions, MOST_VIAS);
         handover.handed = vec![4];
         assert_eq!(handover.read(&[1, 2, 9, 7, 8]), Step::Hold { parts: 3, via: 6 });
         assert_eq!(handover.handed(), [4, 7]);
         // None near: the game takes its own way, nothing handed.
         let holds = [Road, Road, No, Road, No, No, No];
-        let mut handover = Handover::new((1..=7).collect(), holds.to_vec(), &positions[..7]);
+        let mut handover = Handover::new((1..=7).collect(), holds.to_vec(), &positions[..7], MOST_VIAS);
         handover.handed = vec![4];
         assert_eq!(handover.read(&[1, 2, 9, 7]), Step::GivesUp);
     }
@@ -308,12 +322,12 @@ mod tests {
         // pieces) → 7; the game takes its own lanes 20, 21, 22 there, and the same roads either side.
         let positions: Vec<[f32; 2]> = (0..8).map(|at| [at as f32 * 100.0, 0.0]).collect();
         let holds = [Road, Road, No, No, No, No, Road, Road];
-        let mut handover = Handover::new((1..=8).collect(), holds.to_vec(), &positions);
+        let mut handover = Handover::new((1..=8).collect(), holds.to_vec(), &positions, MOST_VIAS);
         assert_eq!(handover.read(&[1, 2, 20, 21, 0, 22, 7, 8]), Step::Follows);
         assert!(handover.handed().is_empty());
         // Another way through a junction (only its inside avoided): the same.
         let holds = [Road, Road, No, Road, Road];
-        let mut handover = Handover::new((1..=5).collect(), holds.to_vec(), &positions[..5]);
+        let mut handover = Handover::new((1..=5).collect(), holds.to_vec(), &positions[..5], MOST_VIAS);
         assert_eq!(handover.read(&[1, 2, 0, 4, 5]), Step::Follows);
     }
 
@@ -387,6 +401,15 @@ mod tests {
             ]
         );
         assert_eq!(handover.handed(), [4]);
+    }
+
+    #[test]
+    fn the_first_route_offered_is_its_destination_and_no_waypoint() {
+        let picked: Vec<u64> = (1..=20).collect();
+        let mut handover = Handover::new(picked.clone(), vec![Hold::Road; 20], &[], most_vias(0));
+        assert_eq!(handover.read(&game_route(&picked, &[8, 9, 10])), Step::GivesUp);
+        assert!(handover.handed().is_empty() && handover.only_the_place());
+        assert_eq!((most_vias(1), most_vias(2)), (MOST_VIAS, MOST_VIAS));
     }
 
     #[test]

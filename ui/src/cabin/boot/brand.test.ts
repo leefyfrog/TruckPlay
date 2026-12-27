@@ -4,6 +4,10 @@ import { logoBrands } from './brand'
 describe('logoBrands', () => {
   it("is the game's own brand id for its trucks", () => {
     expect(logoBrands('daf', 'DAF')).toEqual(['daf'])
+    expect(logoBrands('intnational', 'International')).toEqual(['intnational', 'international'])
+    expect(logoBrands('westernstar', 'Western Star')).toEqual(['westernstar'])
+    expect(logoBrands('ws_4900', 'Western Star')).toEqual(['ws_4900', 'westernstar'])
+    expect(logoBrands('peterbilt', 'Peterbilt')).toEqual(['peterbilt'])
     expect(logoBrands('scania', 'Scania')).toEqual(['scania'])
   })
 

@@ -3,11 +3,11 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "createUpdaterArtifacts": true,
+    "createUpdaterArtifacts": false,
     "resources": {
-      "../target/release/westplay.dll": "westplay.dll",
-      "../target/release/westplay-probe.exe": "westplay-probe.exe",
-      "../target/release/westplay-maps.exe": "westplay-maps.exe",
+      "../target/release/truckplay.dll": "truckplay.dll",
+      "../target/release/truckplay-probe.exe": "truckplay-probe.exe",
+      "../target/release/truckplay-maps.exe": "truckplay-maps.exe",
       "../LICENSE": "LICENSE.txt",
       "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
       "../THIRD_PARTY_LICENSES.md": "THIRD_PARTY_LICENSES.md"

@@ -1,8 +1,10 @@
 import type { Sky } from '../../../shared/host'
 import type { ReturnKind } from '../../keyboard/layouts'
 import type { TurnKind } from '../../maps/guidance'
-import type { DestinationKind } from '../../maps/places'
+import type { DestinationKind, NamedKind } from '../../maps/places'
 import type { AppId } from '../apps'
+import { wordsOnDemand } from '../../../shared/wordsOnDemand'
+import { strings as english } from './en_us'
 
 /**
  * The cabin's own words, in the game's languages (by the game's codes, `tr_tr`, as the companion's words):
@@ -52,7 +54,7 @@ export interface Strings {
     /** "Find nearby" on a route: the places offered are along it. */
     alongRoute: string
     recents: string
-    kinds: Record<DestinationKind, string>
+    kinds: Record<NamedKind, string>
     nearby: Partial<Record<DestinationKind, string>>
     straightLine: (distance: string) => string
     /** How far along the route a place is. */
@@ -78,7 +80,7 @@ export interface Strings {
     full: string
     onJob: string
     noAnswer: string
-    /** The game runs as administrator: WestPlay can't see its route. */
+    /** The game runs as administrator: TruckPlay can't see its route. */
     elevated: string
     unsupported: string
     failed: string
@@ -355,7 +357,7 @@ export interface Strings {
     mute: string
     unmute: string
   }
-  /** YouTube Music: WestPlay's own app, in the look of YouTube Music's tablet app. */
+  /** YouTube Music: TruckPlay's own app, in the look of YouTube Music's tablet app. */
   youtubeMusic: {
     tabs: { home: string; explore: string; library: string; search: string }
     searchHint: string
@@ -434,7 +436,7 @@ export interface Strings {
     roads: string
     roadStates: { dry: string; damp: string; wet: string }
     roadTrends: { drying: string; gettingWet: string }
-    /** No game, or one whose weather WestPlay can't read. */
+    /** No game, or one whose weather TruckPlay can't read. */
     unavailable: string
   }
   /** The Settings app: its pages, rows and the words under them. */
@@ -444,7 +446,7 @@ export interface Strings {
     dark: string
     automatic: string
     automaticFooter: string
-    /** The truck's information bar beside WestPlay (the DAF's, the Scania Smart Dash's), and what it is. */
+    /** The truck's information bar beside TruckPlay (the DAF's, the Scania Smart Dash's), and what it is. */
     vehicleBar: string
     vehicleBarFooter: string
     textSize: string
@@ -560,10 +562,10 @@ export interface Strings {
   }
 }
 
-const STRINGS: Record<string, Strings> = Object.fromEntries(
-  Object.entries(import.meta.glob<Strings>('./[a-z][a-z]_[a-z][a-z].ts', { eager: true, import: 'strings' })).map(
-    ([path, strings]) => [path.slice(2, -3), strings],
-  ),
+/** Each language's words, fetched as it's first spoken. */
+export const STRINGS = wordsOnDemand<Strings>(
+  import.meta.glob<Strings>(['./[a-z][a-z]_[a-z][a-z].ts', '!./en_us.ts'], { import: 'strings' }),
+  english,
 )
 
 /** English, for a language without its words. */
@@ -573,15 +575,15 @@ const FALLBACK = 'en_us'
  * own when there are words in it, English otherwise. */
 export function languageOf(gameLanguage: string | null): Language {
   const code = gameLanguage?.toLowerCase()
-  return code && STRINGS[code] ? code : FALLBACK
+  return code && STRINGS.has(code) ? code : FALLBACK
 }
 
-/** The cabin's words in `language`. */
+/** The cabin's words in `language`, once fetched (`STRINGS.load`); English until then. */
 export function stringsFor(language: Language): Strings {
-  return STRINGS[language] ?? STRINGS[FALLBACK]
+  return STRINGS.now(language)
 }
 
 /** The languages there are words for. */
 export function cabinLanguages(): Language[] {
-  return Object.keys(STRINGS).sort()
+  return STRINGS.codes()
 }

@@ -4,7 +4,9 @@ import { formatTripDistance } from '../../shared/format'
 import { useLive } from '../state/store'
 import { type Strings, useText } from '../state/text'
 import { guidanceOf, type Maneuver, NOW_WITHIN, type Step } from './guidance'
+import { instructionFor } from './instruction'
 import { ManeuverGlyph } from './ManeuverGlyph'
+import { legLeftOf } from './routeDistance'
 
 /** A step as the store can compare it: the maneuver itself (the route's own object, the same from one
  * read to the next) or `'arrive'`. */
@@ -27,7 +29,13 @@ function useGuidance(): { step: Step | null; distance: string; then: Step | null
     useShallow((state) => {
       const { route, routeNext, telemetry } = state
       const guidance = route
-        ? guidanceOf(route.distances, route.maneuvers, routeNext, telemetry?.navigationDistance ?? 0)
+        ? guidanceOf(
+            route.distances,
+            route.maneuvers,
+            routeNext,
+            telemetry?.navigationDistance ?? 0,
+            legLeftOf(route.nodes, routeNext, telemetry && [telemetry.x, telemetry.z]),
+          )
         : null
       if (!guidance) return { step: null, distance: '', then: null }
       const distance =
@@ -36,13 +44,6 @@ function useGuidance(): { step: Step | null; distance: string; then: Step | null
     }),
   )
   return useMemo(() => ({ step: step && stepOf(step), distance, then: then && stepOf(then) }), [step, distance, then])
-}
-
-/** What a step says: "Turn right", "At the roundabout, take the second exit". */
-function instructionFor(step: Step, text: Strings): string {
-  if (step.kind === 'arrive') return text.arrive
-  const { turn, exit } = step.maneuver
-  return turn === 'roundabout' ? text.roundabout(exit ?? 1) : text.turns[turn]
 }
 
 /** How long a change of step, the card's coming and the "then" row's opening take, ms (the spring the UI

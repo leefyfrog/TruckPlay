@@ -34,7 +34,7 @@
 //! passes under them isn't theirs and stays. Over water the cab paints the water back, past the road's edges by its sides
 //! ([`OVER_WATER`], known once the map's ground has been worked out: [`mark_water`]).
 
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Mutex;
@@ -109,7 +109,7 @@ struct Roads<'a> {
 fn climb_along(roads: &Roads, node: u64, first: u32) -> (f32, f32) {
     let start = (roads.height)(node);
     let (mut most, mut far) = (0.0f32, 0.0f32);
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut walking = vec![(first, node, 0.0)];
     while let Some((item, from, along)) = walking.pop() {
         if !(roads.bridge)(item) || !seen.insert(item) {
@@ -283,7 +283,7 @@ impl<'a> Joints<'a> {
         // Over water a bridge that comes down to its ends stands as high as it is, and comes down by its first
         // junction, a tunnel or the end of the road the player sees: the land behind it is as flat as the rest of the
         // map. A level one stays level: it's the land that's high there, from rim to rim.
-        let mut over_water: HashMap<u64, f32> = HashMap::new();
+        let mut over_water: HashMap<u64, f32> = HashMap::default();
         let ends = |item: u32| self.scene.ends(item as usize);
         let items_at = |node: u64| self.items_at(node);
         let height = |node: u64| self.height(node);
@@ -425,7 +425,7 @@ impl Decks {
     }
 
     fn new(decks: Vec<Deck>) -> Self {
-        let mut cells: HashMap<Cell, Vec<u32>> = HashMap::new();
+        let mut cells: HashMap<Cell, Vec<u32>> = HashMap::default();
         for (index, deck) in decks.iter().enumerate() {
             let cell = |at: f32| (f64::from(at) / UNDER_CELL).floor() as i32;
             let (x0, x1) = (deck[0][0].min(deck[1][0]).min(deck[2][0]), deck[0][0].max(deck[1][0]).max(deck[2][0]));
@@ -612,7 +612,7 @@ fn meshes(tile: (u32, u32), faces: &[Face], lows: &[[f32; 3]]) -> Vec<((u32, u32
     }
     // A side is along an edge only one face has, among all of them, the block's edge being no edge.
     let key = |v: [f64; 3]| ((v[0] * 10.0).round() as i64, (v[1] * 10.0).round() as i64, (v[2] * 10.0).round() as i64);
-    let mut edges: HashMap<_, (u32, usize, usize)> = HashMap::new();
+    let mut edges: HashMap<_, (u32, usize, usize)> = HashMap::default();
     for (index, (face, ..)) in shown.iter().enumerate() {
         for from in 0..3 {
             let (a, b) = (key(face.t[from]), key(face.t[(from + 1) % 3]));
@@ -625,7 +625,7 @@ fn meshes(tile: (u32, u32), faces: &[Face], lows: &[[f32; 3]]) -> Vec<((u32, u32
         return Vec::new();
     }
     let base = ours.iter().map(|(face, ..)| face.t[0][1]).sum::<f64>() / ours.len() as f64;
-    let mut files: HashMap<(u32, u32), Mesh> = HashMap::new();
+    let mut files: HashMap<(u32, u32), Mesh> = HashMap::default();
     for (face, heights, kind) in ours {
         let (x, z) = middle(&face.t);
         let mesh = Mesh::of(&mut files, x, z, base);
@@ -896,7 +896,7 @@ pub(super) fn heights(scene: &Scene, blocks: &[((u32, u32), Vec<u32>)], threads:
     });
     let gathered = gathered.into_inner().unwrap_or_else(|e| e.into_inner());
     let most = |found: Vec<(u32, f32)>| {
-        let mut all: HashMap<u32, f32> = HashMap::new();
+        let mut all: HashMap<u32, f32> = HashMap::default();
         for (item, clear) in found {
             let height = all.entry(item).or_insert(clear);
             *height = height.max(clear);
@@ -904,7 +904,7 @@ pub(super) fn heights(scene: &Scene, blocks: &[((u32, u32), Vec<u32>)], threads:
         all
     };
     let (crossings, mut bridges) = (most(gathered.crossings), most(gathered.bridges));
-    let mut waters: HashMap<u32, f32> = HashMap::new();
+    let mut waters: HashMap<u32, f32> = HashMap::default();
     for (item, height) in gathered.waters {
         let lowest = waters.entry(item).or_insert(height);
         *lowest = lowest.min(height);
@@ -1271,7 +1271,7 @@ mod tests {
             .collect();
         assert!(heights.contains(&700));
         let flags: HashSet<u8> = bytes[8 + 4 * BUCKETS..].chunks(Mesh::VERTEX).map(|v| v[9]).collect();
-        assert_eq!(flags, HashSet::from([0, ON_SIDE, ON_SIDE | BOTTOM]));
+        assert_eq!(flags, HashSet::from_iter([0, ON_SIDE, ON_SIDE | BOTTOM]));
     }
 
     /// Marked over water where it is; stopped first, nothing marked and `false`. (Its folder let go however the test

@@ -1,16 +1,16 @@
-import { type Language, languageOf, type Strings, stringsFor } from './strings'
+import { type Language, languageOf, STRINGS, type Strings } from './strings'
 import { useLive } from './store'
 
 export type { Language, Strings } from './strings'
 
-/** The cabin's language: the one chosen in the companion, or the game's. */
+/** The cabin's language: English, whatever the game's is, or another one chosen in the companion. */
 export function useLanguage(): Language {
-  return languageOf(useLive((state) => state.chosenLanguage ?? state.gameLanguage))
+  return languageOf(useLive((state) => state.chosenLanguage))
 }
 
 /** The cabin's words, in its language. */
 export function useText(): Strings {
-  return stringsFor(useLanguage())
+  return STRINGS.use(useLanguage())
 }
 
 /** Google's own tags where they aren't a locale's language alone (YouTube's and YouTube Music's `hl`). */

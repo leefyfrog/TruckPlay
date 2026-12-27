@@ -16,21 +16,21 @@ const PLACEHOLDER_FOLDERS = [
 ]
 
 /**
- * Release builds (WESTPLAY_RELEASE=1, used by `tauri build`) must not contain the development placeholders
+ * Release builds (TRUCKPLAY_RELEASE=1, used by `tauri build`) must not contain the development placeholders
  * (see src/shared/icons.ts and src/shared/wallpapers.ts). Vite copies public/ into the build, so those
  * folders must be gone or empty before a release can be built.
  */
 function noPlaceholders(): Plugin {
   return {
-    name: 'westplay-no-placeholders',
+    name: 'truckplay-no-placeholders',
     apply: 'build',
     buildStart() {
-      if (process.env.WESTPLAY_RELEASE !== '1') return
+      if (process.env.TRUCKPLAY_RELEASE !== '1') return
       for (const relative of PLACEHOLDER_FOLDERS) {
         const folder = resolve(import.meta.dirname, relative)
         if (existsSync(folder) && readdirSync(folder).length > 0) {
           this.error(
-            `Release build blocked: ${relative} still contains placeholders. Replace them with WestPlay's own assets first.`,
+            `Release build blocked: ${relative} still contains placeholders. Replace them with TruckPlay's own assets first.`,
           )
         }
       }
@@ -53,7 +53,7 @@ function devMap(): Plugin {
     '.png': 'image/png',
   }
   return {
-    name: 'westplay-dev-map',
+    name: 'truckplay-dev-map',
     apply: 'serve',
     configureServer(server) {
       server.middlewares.use((request, response, next) => {
@@ -77,12 +77,12 @@ function devMap(): Plugin {
 }
 
 // Two pages: the companion window (index.html, shown by Tauri) and the in-cabin screen
-// (cabin.html, rendered offscreen by the WestPlay host and streamed onto the truck's GPS screen).
-/** WestPlay's version: the workspace's (Cargo.toml), for the page outside the app (the preview). */
+// (cabin.html, rendered offscreen by the TruckPlay host and streamed onto the truck's GPS screen).
+/** TruckPlay's version: the workspace's (Cargo.toml), for the page outside the app (the preview). */
 const VERSION = /^version = "([^"]+)"/m.exec(readFileSync(resolve(import.meta.dirname, '../Cargo.toml'), 'utf8'))?.[1]
 
 export default defineConfig({
-  define: { __WESTPLAY_VERSION__: JSON.stringify(VERSION ?? '') },
+  define: { __TRUCKPLAY_VERSION__: JSON.stringify(VERSION ?? '') },
   plugins: [react(), noPlaceholders(), devMap()],
   clearScreen: false,
   test: {

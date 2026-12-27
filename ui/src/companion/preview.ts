@@ -1,4 +1,6 @@
-import type { GameCheck, GameInfo, InstallReport, SetupState } from './setup'
+import type { WebAppId } from '../cabin/apps/webApps/webApps'
+import type { InstallCheck } from './installCheck'
+import type { GameCheck, GameGraphics, GameInfo, InstallReport, SetupState } from './setup'
 import type { Customizations } from '../shared/customize'
 import type { Added } from './customize'
 import type { Offer } from './update'
@@ -11,16 +13,16 @@ import type { Settings } from './useSettings'
  *
  * - `?onboarding`: the first run, from its start.
  * - `?ats`: American Truck Simulator installed too (both games set up, or found by the onboarding); `?ats=found`:
- *   found, ETS2 alone set up (as one who had WestPlay before ATS was supported).
+ *   found, ETS2 alone set up (as one who had TruckPlay before ATS was supported).
  * - `?game=off|on|live|unsupported`: the game not running, running (the cab not on the screen), the screen live, or
- *   the player in a truck WestPlay doesn't show in.
+ *   the player in a truck TruckPlay doesn't show in.
  * - `?map=building|ready|waiting|stopped|memory|failed`: the map's state (`building` runs to `ready`; `stopped`: its
  *   preparation ended by the game starting).
  * - `?update`: an update found (its sheet offers it; installing it downloads, then stays installing).
  * - `?custom`: some wallpapers and an icon set of the player's (adding gives more, with a file left out).
  * - `?leftOut`: the played profile's map made without a map mod it couldn't read.
- * - `?elevated`: the game run as administrator (WestPlay can't read its route, guidance or weather).
- * - `?updated` (or `?updated=admin`): WestPlay updated since it was set up: the new plugin goes into the game
+ * - `?elevated`: the game run as administrator (TruckPlay can't read its route, guidance or weather).
+ * - `?updated` (or `?updated=admin`): TruckPlay updated since it was set up: the new plugin goes into the game
  *   once it's closed (with `admin`, Windows' permission is asked for first).
  *
  * Nothing here is ever in the app.
@@ -79,25 +81,28 @@ let settings: Settings = {
     volumeUp: { key: 0x33, withInteractionKey: true },
     brightnessDown: { key: 0x34, withInteractionKey: true },
     brightnessUp: { key: 0x35, withInteractionKey: true },
+    assistant: { key: 0x36, withInteractionKey: true },
+    clusterView: { key: 0x37, withInteractionKey: true },
   },
-  screen: { truckStrip: 'auto' },
+  screen: { truckStrip: 'auto', zoom: 100, cursorSize: 100 },
   look: { wallpaper: null, iconSet: null, iconStyle: 'auto' },
-  graphics: { gpu: null },
+  graphics: { gpu: null, light: true, fps: null, mapSharpness: null },
+  options: { startMinimized: false, tray: false, volumeStep: 5, blockAds: true, microphone: null, speak: true, rest: true, focus: true, cluster: { on: true, view: 'map', theme: 'truckplay', color: 'auto', notices: true, blind: true, width: 100, height: 100, right: 0, lower: 0 }, units: 'auto' },
   sound: { equalizer: { bass: 0, mid: 0, treble: 0 }, custom: false, coach: 'driver' },
-  map: { buildings: true, roads: true, fast: false },
+  map: { buildings: true, roads: true, fullSpeed: true },
   language: null,
 }
 
-// The player's own, made up from WestPlay's files (the preview's address: `FILES_BASE` is `/` here).
+// The player's own, made up from TruckPlay's files (the preview's address: `FILES_BASE` is `/` here).
 const custom: Customizations = query.has('custom')
   ? {
-      wallpapers: [{ id: 'custom:Logo', name: 'Logo', dark: 'westplay.png', light: 'westplay.png' }],
+      wallpapers: [{ id: 'custom:Logo', name: 'Logo', dark: 'truckplay.png', light: 'truckplay.png' }],
       iconSets: [
         {
           name: 'Sample icons',
           icons: {
-            spotify: { light: 'icons/westplay/spotify.dark.svg', dark: 'icons/westplay/spotify.dark.svg' },
-            youtube: { light: null, dark: 'icons/westplay/youtube.light.svg' },
+            spotify: { light: 'icons/truckplay/spotify.dark.svg', dark: 'icons/truckplay/spotify.dark.svg' },
+            youtube: { light: null, dark: 'icons/truckplay/youtube.light.svg' },
           },
         },
       ],
@@ -128,7 +133,7 @@ function startingMap(): MapStatus {
   }
 }
 let map = startingMap()
-let westplayOpen: boolean | null = gameState === 'live' ? true : null
+let truckplayOpen: boolean | null = gameState === 'live' ? true : null
 
 /** A laptop's two graphics cards, the fast one first. */
 const ADAPTERS = [
@@ -141,8 +146,9 @@ function status(): HostStatus {
   return {
     webviewVersion: '141.0.3537.71',
     adapter: gameState === 'off' ? null : ADAPTERS[0].name,
-    // The one chosen, or WestPlay's pick: the game's.
+    // The one chosen, or TruckPlay's pick: the game's.
     cabAdapter: (ADAPTERS.find((adapter) => adapter.id === settings.graphics.gpu) ?? ADAPTERS[0]).name,
+    cabAdapterId: (ADAPTERS.find((adapter) => adapter.id === settings.graphics.gpu) ?? ADAPTERS[0]).id,
     gameAdapter: gameState === 'off' ? null : ADAPTERS[0].name,
     adapters: ADAPTERS,
     framesPerSecond: live ? 58 + Math.round(Math.random() * 3) : 0,
@@ -150,18 +156,24 @@ function status(): HostStatus {
     gameConnected: gameState !== 'off',
     game: gameState === 'off' ? null : 'ets2',
     screenDrawing: live,
-    // `?game=unsupported`: in a truck WestPlay doesn't show in.
+    clusterDrawing: live,
+    gameFps: [
+      { level: 'own', fps: 34 },
+      { level: 'balanced', fps: 47 },
+    ],
+    // `?game=unsupported`: in a truck TruckPlay doesn't show in.
     truckSupported: gameState === 'unsupported' ? false : live ? true : null,
     // `?coach=26`: in a coach whose passengers' set plays through 26 speakers.
     coachSpeakers: live && query.has('coach') ? Number(query.get('coach')) : null,
     gameElevated: gameState !== 'off' && query.has('elevated'),
-    westplayOpen: live ? westplayOpen : null,
+    truckplayOpen: live ? truckplayOpen : null,
     youtubeSignedIn: accounts.youtube,
     youtubeSigningIn: accounts.signingIn === 'youtube',
     spotifySignedIn: accounts.spotify,
     spotifySigningIn: accounts.signingIn === 'spotify',
     appleMusicSignedIn: accounts.appleMusic,
     appleMusicSigningIn: accounts.signingIn === 'appleMusic',
+    webApps,
     map,
     mapFolder: null,
     mapBuilt: map.state === 'ready' ? Math.floor(Date.now() / 1000) - 3 * 86_400 : null,
@@ -222,6 +234,8 @@ function setLook(change: Partial<Settings['look']>) {
 const later = <T>(value: T, ms = 300) => new Promise<T>((resolve) => setTimeout(() => resolve(value), ms))
 
 /** A sign-in: Google's, Spotify's or Apple's window "open" a moment, then signed in. */
+let webApps: NonNullable<HostStatus['webApps']> = { signedIn: {}, signingIn: null }
+
 function signIn(service: 'youtube' | 'spotify' | 'appleMusic') {
   accounts.signingIn = service
   emit('host-status', status())
@@ -263,14 +277,14 @@ const CHECK: GameCheck = {
     { id: 'volvo-fh-2024', name: 'Volvo FH (2024)', fit: 'ready', fromMod: false },
     { id: 'scania-touring', name: 'Scania Touring', fit: 'ready', fromMod: false },
     { id: 'man-lions-coach-2024', name: "MAN Lion's Coach (2024)", fit: 'ready', fromMod: false },
-    { id: 'any-truck-tablet', name: 'Any truck – with the WestPlay tablet', fit: 'ready', fromMod: false },
+    { id: 'any-truck-tablet', name: 'Any truck – with the TruckPlay tablet', fit: 'ready', fromMod: false },
   ],
   modProblem: null,
   plugin: 'current',
   otherApps: [],
 }
 
-/** ATS's, as a check of it finds it (its trucks' screens not WestPlay's yet). */
+/** ATS's, as a check of it finds it (its trucks' screens not TruckPlay's yet). */
 const ATS_CHECK: GameCheck = {
   ...CHECK,
   game: ATS,
@@ -283,7 +297,7 @@ const ATS_CHECK: GameCheck = {
     { id: 'volvo-vnl-2025', name: 'Volvo VNL (2025)', fit: 'notYet', fromMod: false },
     { id: 'western-star-57x', name: 'Western Star 57X', fit: 'notYet', fromMod: false },
     { id: 'peterbilt-579', name: 'Peterbilt 579', fit: 'notInGame', fromMod: false },
-    { id: 'any-truck-tablet', name: 'Any truck – with the WestPlay tablet', fit: 'ready', fromMod: false },
+    { id: 'any-truck-tablet', name: 'Any truck – with the TruckPlay tablet', fit: 'ready', fromMod: false },
   ],
 }
 
@@ -317,12 +331,43 @@ function previewKeyName(key: number): string | null {
   return named[key] ?? null
 }
 
+/** Reinstalled, in the preview (`?broken`). */
+let repaired = false
+let graphics: GameGraphics = 'own'
+
 export function answer(command: string, args?: Record<string, unknown>): Promise<unknown> {
   switch (command) {
     case 'setup_state':
       return later(setup, 120)
+    case 'check_install': {
+      // `?broken`: an old plugin, and no speech.
+      const broken = query.has('broken')
+      return later<InstallCheck>(
+        {
+          missingFiles: [],
+          games: setup.games.map(({ kind, dir }) => ({
+            kind,
+            dir,
+            plugin: broken && !repaired ? 'different' : 'current',
+            screens: broken && !repaired ? 'missing' : 'current',
+            otherApp: false,
+            radio: !broken,
+          })),
+          speech: !broken,
+          microphone: true,
+        },
+        500,
+      )
+    }
+    case 'show_window':
+      return later(undefined)
     case 'game_running':
       return later(gameState !== 'off', 80)
+    case 'game_graphics':
+      return later(graphics)
+    case 'set_game_graphics':
+      graphics = args?.level as GameGraphics
+      return later(graphics === 'own' ? 0 : graphics === 'balanced' ? 11 : 19, 300)
     case 'check_game':
       return later(String(args?.dir).includes('American') ? ATS_CHECK : CHECK, 900)
     case 'choose_game_folder':
@@ -333,20 +378,30 @@ export function answer(command: string, args?: Record<string, unknown>): Promise
       }
       setup.game = GAME
       setup.games = GAMES
+      repaired = true
       return later<InstallReport>({ plugin: { state: 'installed' }, modError: null, done: true }, 1600)
     case 'finish_setup':
       setup.finished = true
       return later(undefined)
     case 'get_settings':
       return later(settings, 60)
+    case 'starts_with_windows':
+      return later(false)
+    case 'start_with_windows':
+      return later(undefined)
+    case 'microphones':
+      return later([
+        { id: 'a', name: 'Headset Microphone (USB Audio)' },
+        { id: 'b', name: 'Microphone Array (Realtek)' },
+      ])
     case 'key_name':
       return later(previewKeyName(Number(args?.key)))
     case 'update_settings':
       settings = args?.settings as Settings
       emit('settings-changed', settings)
       return later(settings, 60)
-    case 'set_westplay_open':
-      westplayOpen = Boolean(args?.open)
+    case 'set_truckplay_open':
+      truckplayOpen = Boolean(args?.open)
       return later(undefined, 200)
     case 'prepare_maps_again':
       console.info('prepare_maps_again', args)
@@ -363,25 +418,31 @@ export function answer(command: string, args?: Record<string, unknown>): Promise
     case 'spotify_sign_in':
       signIn('spotify')
       return later(undefined)
+    case 'web_app_sign_in':
+    case 'web_app_sign_out': {
+      const app = String(args?.app) as WebAppId
+      const on = command === 'web_app_sign_in'
+      webApps = { signedIn: webApps.signedIn, signingIn: on ? app : null }
+      emit('host-status', status())
+      setTimeout(() => {
+        webApps = { signedIn: { ...webApps.signedIn, [app]: on }, signingIn: null }
+        emit('host-status', status())
+      }, 2500)
+      return later(undefined)
+    }
     case 'apple_music_sign_in':
       signIn('appleMusic')
       return later(undefined)
     case 'open_support_page':
-      window.open('https://kreosus.com/enes-less', '_blank', 'noopener')
+      window.open('https://kreosus.com/leefyfrog', '_blank', 'noopener')
       return later(undefined)
     case 'open_social':
-      window.open(
-        args?.site === 'youtube'
-          ? 'https://www.youtube.com/@tyraness'
-          : args?.site === 'patreon'
-            ? 'https://www.patreon.com/c/westmods'
-            : 'https://discord.com/invite/Jt34SmwU6',
-        '_blank',
-        'noopener',
-      )
+      window.open('https://patreon.com/LizTruckPlay', '_blank', 'noopener')
       return later(undefined)
     case 'app_log_place':
-      return later('C:\\Users\\Player\\Documents\\WestPlay\\logs\\app.log')
+      return later('C:\\Users\\Player\\Documents\\TruckPlay\\logs\\app.log')
+    case 'save_report':
+      return later('C:\\Users\\Player\\Desktop\\TruckPlay report.txt')
     case 'youtube_sign_out':
       setTimeout(() => {
         accounts.youtube = false
@@ -422,13 +483,13 @@ export function answer(command: string, args?: Record<string, unknown>): Promise
       // The picker closes, then the files take a while.
       setTimeout(() => emit('customize-adding', null), 400)
       const name = `Sample ${custom.wallpapers.length + 1}`
-      custom.wallpapers.push({ id: `custom:${name}`, name, dark: 'westplay.png', light: 'westplay.png' })
+      custom.wallpapers.push({ id: `custom:${name}`, name, dark: 'truckplay.png', light: 'truckplay.png' })
       return later<Added>({ added: [name], problems: [{ file: 'notes.txt', reason: 'notAnImage' }] }, 2400)
     }
     case 'add_icon_set': {
       setTimeout(() => emit('customize-adding', null), 400)
       const name = `Icons ${custom.iconSets.length + 1}`
-      const music = 'icons/westplay/music.dark.svg'
+      const music = 'icons/truckplay/music.dark.svg'
       custom.iconSets.push({ name, icons: { music: { light: music, dark: music } } })
       return later<Added>({ added: [name], problems: [{ file: 'Spotify Logo.png', reason: 'unknownName' }] }, 2400)
     }

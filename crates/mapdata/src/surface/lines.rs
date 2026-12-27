@@ -1,7 +1,7 @@
 //! Road lines for the map seen from far, where a road is narrower than a pixel and its surface can't show: each road's
 //! carriageways, and through a prefab the way its lanes go. And tunnels: which stretches of a road run in a tube.
 
-use std::collections::HashMap;
+use crate::fast::HashMap;
 
 use crate::area::to_mercator;
 use crate::geometry::{self, Point};
@@ -185,7 +185,7 @@ pub fn road_features(roads: Vec<RoadLine>) -> Vec<Feature> {
         roads: &[RoadLine],
         key: impl Fn(&RoadLine) -> Option<K>,
     ) -> Vec<(K, Vec<usize>)> {
-        let mut index: HashMap<K, usize> = HashMap::new();
+        let mut index: HashMap<K, usize> = HashMap::default();
         let mut groups: Vec<(K, Vec<usize>)> = Vec::new();
         for (at, road) in roads.iter().enumerate() {
             let Some(k) = key(road) else { continue };

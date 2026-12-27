@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { checkGame, type GameCheck, type SetupState } from '../setup'
 import type { SignedIn } from '../accounts'
 import type { Customizations } from '../../shared/customize'
+import type { Checked } from '../installCheck'
 import type { Offer } from '../update'
 import type { MapProgress } from '../mapProgress'
 import type { HostStatus } from '../useHostStatus'
@@ -35,20 +36,24 @@ export interface PageProps {
   showUpdate(): void
   /** The tutorial again, from its start. */
   tutorial(): void
+  /** The installation checklist; the warning's Fix it pressed (Setup reinstalls as it opens), and that it's done. */
+  installed: Checked
+  repairing: boolean
+  repaired(): void
 }
 
-/** Where WestPlay is now, from the engine's status: the list's line under its name, the Screen page's title. */
+/** Where TruckPlay is now, from the engine's status: the list's line under its name, the Screen page's title. */
 export type ScreenState = 'starting' | 'stopped' | 'noGame' | 'unsupported' | 'notInCab' | 'live' | 'original'
 
 export function screenState(status: HostStatus | null): ScreenState {
   if (!status) return 'starting'
   if (status.error) return 'stopped'
   if (!status.gameConnected) return 'noGame'
-  // The player's truck isn't one WestPlay shows in (the plugin's say: its screen the game's own, or none of
-  // WestPlay's at all), whether in its cab or not.
+  // The player's truck isn't one TruckPlay shows in (the plugin's say: its screen the game's own, or none of
+  // TruckPlay's at all), whether in its cab or not.
   if (status.truckSupported === false) return 'unsupported'
   if (!status.screenDrawing) return 'notInCab'
-  return status.westplayOpen === false ? 'original' : 'live'
+  return status.truckplayOpen === false ? 'original' : 'live'
 }
 
 /** The note for a map waiting for free memory: how much it needs and how much is free, in gigabytes as the

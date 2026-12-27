@@ -1,3 +1,4 @@
+import { useRest } from '../../state/stir'
 import { useEffect, useRef, useState } from 'react'
 import { formatClock } from './time'
 import { useCabin } from '../../state/store'
@@ -256,7 +257,7 @@ function OpenPlayer() {
                 touch()
                 // Back to its start, or (at its start) the video before.
                 const before = previousVideo()
-                if ((state?.time ?? 0) > 5 || !before) command({ action: 'seek', seconds: 0 })
+                if ((state?.time ?? 0) > 3 || !before) command({ action: 'seek', seconds: 0 })
                 else play(before)
               }}
             >
@@ -349,14 +350,15 @@ function usePosition(): { time: number; duration: number } {
   const at = useYouTube((store) => store.stateAt)
   const [now, setNow] = useState(() => performance.now())
   const playing = state?.state === 1
+  const seen = useRest((state) => !state.unseen)
   useEffect(() => {
-    if (!playing) return
+    if (!playing || !seen) return
     let frame = requestAnimationFrame(function tick() {
       setNow(performance.now())
       frame = requestAnimationFrame(tick)
     })
     return () => cancelAnimationFrame(frame)
-  }, [playing])
+  }, [playing, seen])
   if (!state) return { time: 0, duration: 0 }
   const run = playing ? Math.max(0, (now - at) / 1000) : 0
   return { time: Math.min(state.time + run, state.duration || Infinity), duration: state.duration }

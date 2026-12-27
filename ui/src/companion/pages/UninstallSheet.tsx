@@ -9,15 +9,15 @@ import type { CompanionWords } from './words'
 const TICK_MS = 380
 /** The goodbye on the screen, before it goes dark. */
 const GOODBYE_MS = 1700
-/** The screen dark and the room fading, before WestPlay quits. */
+/** The screen dark and the room fading, before TruckPlay quits. */
 const FAREWELL_MS = 1900
 
 const STEPS = ['profiles', 'plugin', 'data'] as const
 
 /**
- * Uninstalling WestPlay, in a sheet over the room: what goes (and a choice to keep settings and maps), then
+ * Uninstalling TruckPlay, in a sheet over the room: what goes (and a choice to keep settings and maps), then
  * each step ticked off as it's done, the screen saying so. Done, the screen says goodbye and goes dark, the
- * room fades, and WestPlay leaves the PC and quits (`leavePc`). The game has to be closed; the plugin may
+ * room fades, and TruckPlay leaves the PC and quits (`leavePc`). The game has to be closed; the plugin may
  * need Windows' permission, as when it was installed.
  */
 export function UninstallSheet({
@@ -27,8 +27,8 @@ export function UninstallSheet({
 }: {
   cw: CompanionWords
   close(): void
-  /** The room fades: WestPlay is leaving. */
-  farewell(): void
+  /** The room fades: TruckPlay is leaving (or, `false`, it couldn't: the room's back). */
+  farewell(leaving: boolean): void
 }) {
   const w = cw.uninstall
   const screen = useScreen()
@@ -39,9 +39,22 @@ export function UninstallSheet({
   const [report, setReport] = useState<UninstallReport | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [ticked, setTicked] = useState(0)
+  // The last step failed (its data gone, the game's set back, TruckPlay itself still here).
+  const [stuck, setStuck] = useState(false)
   const done = report?.done ?? false
 
-  // Done: the steps tick off in turn, the screen says goodbye and goes dark, and WestPlay leaves.
+  const leave = () => {
+    setStuck(false)
+    setError(null)
+    leavePc(keep).catch((e: unknown) => {
+      // Said in the light, with another try: not a dark window that never closes.
+      farewell(false)
+      setStuck(true)
+      setError(explain(words, e))
+    })
+  }
+
+  // Done: the steps tick off in turn, the screen says goodbye and goes dark, and TruckPlay leaves.
   useEffect(() => {
     if (!done) return
     const timers = STEPS.map((_, at) => window.setTimeout(() => setTicked(at + 1), (at + 1) * TICK_MS))
@@ -51,11 +64,11 @@ export function UninstallSheet({
       window.setTimeout(() => {
         screen.banner(null)
         screen.send({ type: 'power', on: false })
-        farewell()
+        farewell(true)
       }, end + GOODBYE_MS),
     )
     timers.push(
-      window.setTimeout(() => leavePc(keep).catch((e: unknown) => setError(String(e))), end + GOODBYE_MS + FAREWELL_MS),
+      window.setTimeout(leave, end + GOODBYE_MS + FAREWELL_MS),
     )
     return () => timers.forEach(window.clearTimeout)
     // Once, as it's done.
@@ -68,7 +81,7 @@ export function UninstallSheet({
     screen.banner(banner(w.banners.working, true))
     try {
       const result = await uninstallFromGame(administrator)
-      // Out of the game: WestPlay's own data goes now, the red button turning (the maps and the browsers'
+      // Out of the game: TruckPlay's own data goes now, the red button turning (the maps and the browsers'
       // sign-ins can take a while), before anything says it's done.
       if (result.done) await removeData(keep)
       setReport(result)
@@ -133,6 +146,13 @@ export function UninstallSheet({
           <Note>{w.profilesFailed.replace('{n}', String(report.profilesFailed))}</Note>
         )}
         {error && <Note tone="bad">{error}</Note>}
+        {stuck && (
+          <div className="cp-sheet-actions">
+            <Button danger onClick={leave}>
+              {words.install.tryAgain}
+            </Button>
+          </div>
+        )}
         {!done && (
           <div className="cp-sheet-actions">
             <Button glass onClick={close} disabled={working}>

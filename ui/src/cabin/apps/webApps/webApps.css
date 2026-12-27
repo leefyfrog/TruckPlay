@@ -1,0 +1,219 @@
+/* The web apps (WebAppScreen.tsx): the service's page beside a rail in its app's colour. */
+
+.shell .web-app {
+  --wa-colour: #7a35e8;
+  flex-direction: row;
+  gap: 10px;
+  padding: 10px;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--wa-colour) 34%, #131318),
+    color-mix(in srgb, var(--wa-colour) 16%, #0d0d11)
+  );
+  color: #fff;
+}
+
+.shell.appearance-light .web-app {
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--wa-colour) 30%, #fff),
+    color-mix(in srgb, var(--wa-colour) 16%, #fff)
+  );
+  color: #16161a;
+}
+
+.shell .web-app[data-app='kick'] {
+  --wa-colour: #22a012;
+}
+
+.shell .web-app[data-app='vimeo'] {
+  --wa-colour: #0f94c9;
+}
+
+.shell .web-app[data-app='instagram'] {
+  --wa-colour: #d9317c;
+}
+
+.shell .web-app[data-app='facebook'] {
+  --wa-colour: #1b69e0;
+}
+
+.shell .web-app.full-screen {
+  padding: 0;
+  background: #000;
+}
+
+/* The page: a card of its own, rounded all round. */
+.shell .web-app .sf-content {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  border-radius: calc(var(--panel-radius) - 10px);
+}
+
+.shell .web-app .sf-page {
+  border-radius: calc(var(--panel-radius) - 10px);
+}
+
+.shell .web-app.full-screen .sf-page {
+  border-radius: var(--panel-radius);
+}
+
+.shell .wa-rail {
+  flex: none;
+  width: 84px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 0;
+}
+
+.shell .wa-home {
+  width: 64px;
+  height: 64px;
+  margin-bottom: 4px;
+}
+
+.shell .wa-home img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.shell .wa-button {
+  display: grid;
+  place-items: center;
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 0.1);
+}
+
+.shell.appearance-light .wa-button,
+.shell.appearance-light .wa-account {
+  background: rgb(255 255 255 / 0.65);
+}
+
+.shell .wa-button:disabled {
+  opacity: 0.35;
+}
+
+.shell .wa-button svg {
+  width: 28px;
+  height: 28px;
+}
+
+.shell .wa-letter {
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.shell .wa-letter.small {
+  font-size: 20px;
+}
+
+/* The account: at the rail's foot, its words under it. */
+.shell .wa-account {
+  margin-top: auto;
+  width: 78px;
+  padding: 10px 0 9px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  border-radius: 22px;
+  background: rgb(255 255 255 / 0.1);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.shell .wa-account:not(.in) {
+  background: var(--wa-colour);
+  color: #fff;
+}
+
+.shell .wa-account svg {
+  width: 30px;
+  height: 30px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.shell .wa-home,
+.shell .wa-button,
+.shell .wa-account {
+  transition: scale 160ms var(--motion-ease);
+}
+
+.shell .wa-home:active,
+.shell .wa-button:active:not(:disabled),
+.shell .wa-account:active {
+  scale: 0.92;
+}
+
+.shell .wa-splash {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: inherit;
+  background: var(--apple-background);
+  pointer-events: none;
+}
+
+.shell .wa-splash img {
+  width: 128px;
+  height: 128px;
+}
+
+.shell .wa-signing {
+  border-radius: inherit;
+  background: var(--apple-background);
+  color: var(--apple-label);
+}
+
+.shell .wa-signing img {
+  width: 108px;
+  height: 108px;
+}
+
+/* A short screen (the 7" Scania's): the rail a size smaller, so all of it fits. */
+@container carplay (max-height: 520px) {
+  .shell .web-app {
+    gap: 8px;
+    padding: 8px;
+  }
+
+  .shell .wa-rail {
+    width: 62px;
+    gap: 6px;
+    padding: 12px 0 10px;
+  }
+
+  .shell .wa-home {
+    width: 50px;
+    height: 50px;
+    margin-bottom: 0;
+  }
+
+  .shell .wa-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .shell .wa-account {
+    width: 60px;
+    padding: 5px 0;
+    border-radius: 16px;
+    font-size: 12px;
+  }
+
+  .shell .wa-account svg {
+    width: 24px;
+    height: 24px;
+  }
+}

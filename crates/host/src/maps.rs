@@ -1,19 +1,19 @@
-//! The player's maps for the cab's Maps app, watched while WestPlay runs: a map for each of their profiles,
-//! built by `westplay_setup::map` from the game WestPlay is set up in (the companion's setup chooses it), its
+//! The player's maps for the cab's Maps app, watched while TruckPlay runs: a map for each of their profiles,
+//! built by `truckplay_setup::map` from the game TruckPlay is set up in (the companion's setup chooses it), its
 //! DLCs and that profile's map mods, one by one (the profile they play, from the save the game last wrote,
-//! first), and the played profile's served to the cabin page from WestPlay's `maps` folder. Profiles with the
-//! same map and map mods share it. A map that can't be made (a map mod WestPlay can't read) or isn't allowed
+//! first), and the played profile's served to the cabin page from TruckPlay's `maps` folder. Profiles with the
+//! same map and map mods share it. A map that can't be made (a map mod TruckPlay can't read) or isn't allowed
 //! doesn't stop the others'. A player with no profile yet gets the base game's map, the one the profile they
 //! make will play (unless they add map mods to it).
 //!
 //! A map is built only while the game is closed (it takes gigabytes of memory): one to build while the game
 //! runs waits for it to close, the cab keeping the map it had (an older build of the same map, if there's
 //! one). It waits too while the PC hasn't the memory free for it ([`MEMORY_NEEDED`]), and starts once it
-//! has; a PC that hasn't that much memory at all builds it anyway (slower, Windows lending it disk). Players run WestPlay first, for its first setup, then the game. A map WestPlay doesn't allow (HVT's
+//! has; a PC that hasn't that much memory at all builds it anyway (slower, Windows lending it disk). Players run TruckPlay first, for its first setup, then the game. A map TruckPlay doesn't allow (HVT's
 //! Road to Heavy) is never built.
 //!
 //! With TruckersMP installed, there's one more map: TruckersMP's, which every profile plays there (no
-//! profile's mods load on TruckersMP; its own packs do: westplay_setup::truckersmp), built from the game, its
+//! profile's mods load on TruckersMP; its own packs do: truckplay_setup::truckersmp), built from the game, its
 //! DLCs and the packs the last TruckersMP session mounted (until there's been one, all it has), right after
 //! the played profile's map; while the game's last session was TruckersMP's, it's the one played (owner
 //! 2026-10-21: made as soon as TruckersMP is found, not after a first session).
@@ -29,10 +29,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime};
 
-use westplay_mapdata::export::{Progress, Stage, share};
-use westplay_mapdata::{locale, save};
-use westplay_setup::game::{Game, Kind};
-use westplay_setup::{map, map_builder, places, profiles, truckersmp};
+use truckplay_mapdata::export::{Progress, Stage, share};
+use truckplay_mapdata::{locale, save};
+use truckplay_setup::game::{Game, Kind};
+use truckplay_setup::{map, map_builder, places, profiles, truckersmp};
 
 use crate::map_process;
 use crate::settings::SharedSettings;
@@ -65,8 +65,8 @@ const RECHECK_MODS: Duration = Duration::from_secs(5 * 60);
 pub const MEMORY_NEEDED: u64 = 3_500_000_000;
 
 // No build is stopped for the memory it takes (owner 2026-11-06: the biggest map mods need more than any share of a
-// PC WestPlay would set; Windows lends a build the disk). Prepare Maps Faster draws more blocks at once only while
-// everything on the PC, the other programs too, uses less than four fifths of it (westplay_mapdata::threads::room_on).
+// PC TruckPlay would set; Windows lends a build the disk). Prepare Maps Faster draws more blocks at once only while
+// everything on the PC, the other programs too, uses less than four fifths of it (truckplay_mapdata::threads::room_on).
 
 /// The map's state, for the companion window.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
@@ -75,7 +75,7 @@ pub enum MapStatus {
     /// Not looked yet.
     #[default]
     Unknown,
-    /// WestPlay isn't set up in a game yet, or the game isn't there any more.
+    /// TruckPlay isn't set up in a game yet, or the game isn't there any more.
     NoGame,
     Ready,
     /// Being built: how far, 0 to 1.
@@ -95,7 +95,7 @@ pub enum MapStatus {
         needed: u64,
         free: u64,
     },
-    /// A map WestPlay doesn't allow.
+    /// A map TruckPlay doesn't allow.
     NotAllowed,
     Failed {
         error: String,
@@ -173,7 +173,7 @@ pub struct MapUpdate {
     pub profiles: Vec<ProfileMap>,
 }
 
-/// The games WestPlay is set up in (their folders: one a game, ETS2's and ATS's), set by the companion's setup, and
+/// The games TruckPlay is set up in (their folders: one a game, ETS2's and ATS's), set by the companion's setup, and
 /// the player's asks to prepare the maps again (the companion's Map page), from any thread: the watch looks at once
 /// at either.
 #[derive(Debug, Default)]
@@ -278,13 +278,13 @@ pub struct MapWatch {
     builds: Arc<map_process::Builds>,
     game: Arc<SetUpGame>,
     thread: Option<std::thread::JoinHandle<()>>,
-    /// Whether its maps are built by the map builder (stopped at once), or in WestPlay's own process.
+    /// Whether its maps are built by the map builder (stopped at once), or in TruckPlay's own process.
     by_builder: bool,
 }
 
-/// The watch ends with its handle (the host's run ending: WestPlay stopping, or the host started again): a map
+/// The watch ends with its handle (the host's run ending: TruckPlay stopping, or the host started again): a map
 /// builder running is ended, and the next run's watch starts once this one is gone, never building beside it
-/// (`worker`: a player's map built twice at once into one folder, 2026-11-07). A build in WestPlay's own process
+/// (`worker`: a player's map built twice at once into one folder, 2026-11-07). A build in TruckPlay's own process
 /// (no builder) can't be ended: not waited for, it ends the watch when it's done.
 impl Drop for MapWatch {
     fn drop(&mut self) {
@@ -306,7 +306,7 @@ impl MapWatch {
     /// Watches the maps of the profiles in the games set up (`game`), building each into `maps` when it needs it
     /// and the games are closed.
     /// How hard each build works is read from `settings` as it starts (`MapSettings::fast`); each is built by the
-    /// map builder `builder` (`map_process`), or in WestPlay's own process without one.
+    /// map builder `builder` (`map_process`), or in TruckPlay's own process without one.
     pub fn start(maps: PathBuf, game: Arc<SetUpGame>, settings: Arc<SharedSettings>, builder: Option<PathBuf>) -> Self {
         let (sender, updates) = mpsc::channel();
         let played = PlayedMap::default();
@@ -315,7 +315,7 @@ impl MapWatch {
         let (watching, by_builder) = (builds.clone(), builder.is_some());
         let set_up = game.clone();
         let thread = std::thread::Builder::new()
-            .name("westplay-maps".into())
+            .name("truckplay-maps".into())
             .spawn(move || watch(&maps, &set_up, &settings, builder.as_deref(), &sender, &telling, &watching))
             .ok();
         Self { updates, played, builds, game, thread, by_builder }
@@ -328,7 +328,7 @@ type TruckersMpPacks = (PathBuf, Vec<(PathBuf, Option<SystemTime>)>);
 /// What the profiles' maps were worked out from: when none of it changes, the maps stay what they were.
 #[derive(Clone, Debug, PartialEq)]
 struct Basis {
-    /// The game's folder (WestPlay set up in another).
+    /// The game's folder (TruckPlay set up in another).
     game: PathBuf,
     /// The profile the game has selected, by name (its log), and the folder of the one with the newest save.
     selected: Option<String>,
@@ -349,7 +349,7 @@ struct Basis {
 /// built from changes, not every few seconds.
 type Failures = HashMap<PathBuf, (serde_json::Value, String)>;
 
-/// The maps that failed, kept beside them in `maps` ([`FAILED_FILE`]): held only while WestPlay ran, a map that
+/// The maps that failed, kept beside them in `maps` ([`FAILED_FILE`]): held only while TruckPlay ran, a map that
 /// failed (the builder crashing on it) was built again at every start, minutes and gigabytes, to fail the same way
 /// (the review of 2026-11-11, minor 28). Tried again as before: once what it's built from changes, or the player asks.
 const FAILED_FILE: &str = "failed.json";
@@ -364,7 +364,7 @@ fn load_failures(maps: &Path) -> Failures {
 }
 
 /// Keeps `failed` in `maps` ([`FAILED_FILE`]; none: no file). One that can't be written is said: the failures are
-/// still held while WestPlay runs.
+/// still held while TruckPlay runs.
 fn save_failures(maps: &Path, failed: &Failures) {
     let path = maps.join(FAILED_FILE);
     if failed.is_empty() {
@@ -498,7 +498,7 @@ fn watch(
             let ended = &mut ended_by_game;
             let built = Built { failed: &mut failed, again: &mut again, ended_by_game: ended, left_outs: &left_outs };
             let (mut update, more) = carry_out(&wants, maps, fast, builder, built, sender, &mut sent, builds);
-            // A game running that WestPlay isn't set up in (ATS beside an ETS2 set up before it, its plugin put
+            // A game running that TruckPlay isn't set up in (ATS beside an ETS2 set up before it, its plugin put
             // there by hand): no map in its cab, never the other game's.
             if Kind::ALL.iter().any(|kind| kind.running() && !games.iter().any(|(game, _)| game.kind == *kind)) {
                 update.folder = None;
@@ -516,7 +516,8 @@ fn watch(
         // told: a big map takes minutes to remove, and until the first state the companion has none to show
         // (its Prepare Maps Again hidden, 2.0). Only once every game's maps are known: another game's maps are
         // wanted too.
-        if !games.is_empty() && all_worked_out {
+        let away = out_of_reach(&set_up_in.dirs, &games, &wants, documents_of.values().map(Option::as_deref));
+        if !games.is_empty() && all_worked_out && !away {
             remove_unused(maps, &wants, &mut not_removed);
         }
         // A map just built: on to the next at once.
@@ -671,7 +672,10 @@ fn wants(game: &Game, documents: &Path, userdata: Option<&Path>, basis: &Basis, 
         Some(index) => all.remove(index),
         None => profiles::Profile::new_player(game.kind),
     };
-    let language = std::fs::read_to_string(documents.join("config.cfg")).ok().and_then(|c| locale::game_language(&c));
+    let language = std::fs::read_to_string(documents.join("config.cfg"))
+        .ok()
+        .and_then(|c| locale::game_language(&c))
+        .map(names_language);
     let mut wants: Vec<Want> = Vec::new();
     for profile in std::iter::once(first).chain(all) {
         let folder = map::folder(maps, &profile);
@@ -724,8 +728,28 @@ fn wants(game: &Game, documents: &Path, userdata: Option<&Path>, basis: &Basis, 
     wants
 }
 
+/// Whether something the maps are wanted by can't be reached for now, so that a map no one seems to want may be wanted
+/// still: a game set up on a drive that isn't there (unplugged), or the Documents folders or the mods in them away
+/// (OneDrive offline). A game whose drive is there and its folder isn't is gone.
+fn out_of_reach<'a>(
+    set_up: &[PathBuf],
+    games: &[(Game, PathBuf)],
+    wants: &[Want],
+    mut documents: impl Iterator<Item = Option<&'a Path>>,
+) -> bool {
+    let drive_gone = |dir: &Path| dir.ancestors().last().is_some_and(|drive| !drive.exists());
+    set_up.iter().any(|dir| !games.iter().any(|(game, _)| &game.dir == dir) && drive_gone(dir))
+        || documents.any(|documents| documents.is_none_or(|documents| !documents.is_dir()))
+        || wants.iter().any(|want| {
+            // A mod of the Documents folder's `mod` not found, and that folder gone with it.
+            let missing = |m: &profiles::Mod| m.files.is_none() && profiles::workshop_id(&m.package).is_none();
+            want.profile.mods.iter().any(missing)
+                && games.iter().any(|(game, documents)| game.dir == want.game.dir && !documents.join("mod").is_dir())
+        })
+}
+
 /// Removes the maps in `maps` no profile wants any more (owner 2026-10-22): a profile deleted, its map mods
-/// changed, a mod once taken for a map mod (a truck mod, before a368b80). Only WestPlay's own map folders
+/// changed, a mod once taken for a map mod (a truck mod, before a368b80). Only TruckPlay's own map folders
 /// ([`map_folder_name`]); nothing while no profile has been found (the profiles' folders unread for a moment
 /// would leave none wanted). Each is first renamed `<name>.removing` (at once: no longer a map, and known for
 /// what it is), then removed; Windows may hold a file of it a moment (a virus scanner going through the
@@ -801,7 +825,7 @@ fn map_folder_name(name: &str) -> bool {
         .is_some_and(|(map, hash)| !map.is_empty() && hash.len() == 16 && hash.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
-/// Whether `folder` is one of WestPlay's maps: named as `map::folder` names them, a map's manifest in it or
+/// Whether `folder` is one of TruckPlay's maps: named as `map::folder` names them, a map's manifest in it or
 /// its tiles (one an earlier removal left part of).
 fn is_map_folder(folder: &Path) -> bool {
     let named = folder.file_name().and_then(|name| name.to_str()).is_some_and(map_folder_name);
@@ -939,7 +963,7 @@ fn carry_out(
     let Some(next) = states.iter().position(|state| *state == MapStatus::Queued) else {
         return (update(&states), false);
     };
-    if westplay_setup::game::running() {
+    if truckplay_setup::game::running() {
         states[next] = MapStatus::WaitingForGame { stopped: ended_by_game.contains(&wants[next].folder) };
         return (update(&states), false);
     }
@@ -964,13 +988,13 @@ fn carry_out(
         match (builder.is_some(), fast) {
             (true, true) => "in the map builder, mimalloc its allocator",
             (true, false) => "in the map builder",
-            (false, _) => "in WestPlay itself (no map builder)",
+            (false, _) => "in TruckPlay itself (no map builder)",
         },
         memory().map_or("?".into(), |(free, total)| format!("{} of {}", gigabytes(free), gigabytes(total)))
     );
     let mut logged_at = -1.0f32;
     let mut logged_stage = None;
-    // `memory`: the build's, as it says (the builder's own process, or WestPlay's).
+    // `memory`: the build's, as it says (the builder's own process, or TruckPlay's).
     let mut tell = |progress: Progress, memory: Option<u64>| {
         if let Some(size) = progress.size {
             let [x0, z0, x1, z1] = size.extent;
@@ -987,7 +1011,7 @@ fn carry_out(
             logged_at = progress.done;
             logged_stage = Some(progress.stage);
             log!(
-                "map {folder}: {:?} {:.0}% at {:.0} s, WestPlay using {}",
+                "map {folder}: {:?} {:.0}% at {:.0} s, TruckPlay using {}",
                 progress.stage,
                 progress.done * 100.0,
                 started.elapsed().as_secs_f32(),
@@ -998,7 +1022,7 @@ fn carry_out(
         during[next] = MapStatus::Building { done: progress.done, stage };
         let update = update(&during);
         // Each new stage, and steps of the way within one.
-        if (Some(stage) != last_stage || progress.done - last_told >= 0.01) && sender.send(update.clone()).is_ok() {
+        if (Some(stage) != last_stage || progress.done - last_told >= 0.002) && sender.send(update.clone()).is_ok() {
             last_told = progress.done;
             last_stage = Some(stage);
             *sent = Some(update);
@@ -1020,7 +1044,7 @@ fn carry_out(
     // a look for the game every few seconds, which ends it.
     let finished = AtomicBool::new(false);
     let ended = std::thread::scope(|scope| {
-        scope.spawn(|| end_if_the_game_starts(&finished, builds, &westplay_setup::game::running));
+        scope.spawn(|| end_if_the_game_starts(&finished, builds, &truckplay_setup::game::running));
         let ended = map_process::build(builder, &request, builds, &mut |said| {
             if let map_builder::Said::Progress { stage, done, size, memory } = said
                 && let Some(progress) = map_builder::progress_of(&stage, done, size)
@@ -1153,10 +1177,10 @@ pub(crate) fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
         .downcast_ref::<&str>()
         .map(|text| text.to_string())
         .or_else(|| panic.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "an error WestPlay didn't expect".into())
+        .unwrap_or_else(|| "an error TruckPlay didn't expect".into())
 }
 
-/// The memory WestPlay has taken (its private bytes, what it holds whether in RAM or paged out).
+/// The memory TruckPlay has taken (its private bytes, what it holds whether in RAM or paged out).
 pub(crate) fn process_memory() -> Option<u64> {
     use windows::Win32::System::ProcessStatus::{
         GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
@@ -1213,10 +1237,16 @@ fn built_at(folder: &Path) -> Option<u64> {
     written.duration_since(SystemTime::UNIX_EPOCH).ok().map(|since| since.as_secs())
 }
 
-/// `{"type":"map","folder":"europe-cbf29ce484222325","built":1792112933}`: the map the cab shows, in WestPlay's
+/// `{"type":"map","folder":"europe-cbf29ce484222325","built":1792112933}`: the map the cab shows, in TruckPlay's
 /// maps folder (served at `https://westplay.maps/`), and when it was built; `null` for none.
 pub fn map_message(folder: Option<&str>, built: Option<u64>) -> String {
     serde_json::json!({ "type": "map", "folder": folder, "built": built }).to_string()
+}
+
+/// The language the map's places are named in: English, whatever the game's is. (The game's own English is kept: a map
+/// prepared with it needn't be again.)
+fn names_language(game: String) -> String {
+    if game.starts_with("en") { game } else { "en_us".to_owned() }
 }
 
 #[cfg(test)]
@@ -1232,7 +1262,7 @@ mod tests {
             "min > max. min = 65536, max = 42304"
         );
         assert_eq!(caught(|| panic!("a plain message")), "a plain message");
-        assert_eq!(caught(|| std::panic::panic_any(7)), "an error WestPlay didn't expect");
+        assert_eq!(caught(|| std::panic::panic_any(7)), "an error TruckPlay didn't expect");
     }
 
     #[test]
@@ -1332,7 +1362,7 @@ mod tests {
     /// A map watch dropped (its host's run ending) has its thread gone: no watch left running beside the next.
     #[test]
     fn a_map_watch_ends_with_its_handle() {
-        let maps = std::env::temp_dir().join(format!("westplay-watch-ends-{}", std::process::id()));
+        let maps = std::env::temp_dir().join(format!("truckplay-watch-ends-{}", std::process::id()));
         let set_up = Arc::new(SetUpGame::new(Vec::new()));
         let settings = Arc::new(SharedSettings::new(crate::settings::Settings::default()));
         // As with a builder: the drop waits for the thread.
@@ -1366,7 +1396,7 @@ mod tests {
             game: Game {
                 kind: Kind::Ets2,
                 dir: PathBuf::from("game"),
-                found_by: westplay_setup::game::FoundBy::Steam,
+                found_by: truckplay_setup::game::FoundBy::Steam,
                 version: None,
                 dlcs: vec![],
             },
@@ -1395,6 +1425,7 @@ mod tests {
                 sectors: sectors.iter().map(|map| (*map).to_owned()).collect(),
                 definitions,
                 hidden: false,
+                vehicle: false,
             },
             problem: problem.map(str::to_owned),
         };
@@ -1418,7 +1449,7 @@ mod tests {
 
     #[test]
     fn removes_the_maps_no_profile_wants() {
-        let maps = std::env::temp_dir().join(format!("westplay-unused-maps-{}", std::process::id()));
+        let maps = std::env::temp_dir().join(format!("truckplay-unused-maps-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&maps);
         let map = |name: &str| {
             let folder = maps.join(name);
@@ -1463,11 +1494,10 @@ mod tests {
         ats.game.kind = Kind::Ats;
         let wants = [a_want(&["p/a"], "maps/europe-1", true), a_want(&["p/b", "p/c"], "maps/europe-2", true), ats];
         let states = [MapStatus::Ready, MapStatus::Queued, MapStatus::Queued];
-        let listed: Vec<(Kind, String, MapStatus)> =
-            profile_maps(&wants, &states, &LeftOuts::default())
-                .into_iter()
-                .map(|each| (each.game, each.dir, each.status))
-                .collect();
+        let listed: Vec<(Kind, String, MapStatus)> = profile_maps(&wants, &states, &LeftOuts::default())
+            .into_iter()
+            .map(|each| (each.game, each.dir, each.status))
+            .collect();
         assert_eq!(
             listed,
             [
@@ -1484,7 +1514,7 @@ mod tests {
     /// A map's left-out mods are read once while its manifest stays the same, and again once it's written anew.
     #[test]
     fn a_maps_left_out_mods_are_read_again_only_once_it_is_built_again() {
-        let folder = std::env::temp_dir().join(format!("westplay-left-outs-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("truckplay-left-outs-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let manifest = |names: &[&str], seconds: u64| {
             let left: Vec<serde_json::Value> =
@@ -1510,7 +1540,7 @@ mod tests {
 
     #[test]
     fn the_maps_that_failed_are_kept_and_read_again() {
-        let maps = std::env::temp_dir().join(format!("westplay-failed-{}", std::process::id()));
+        let maps = std::env::temp_dir().join(format!("truckplay-failed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&maps);
         assert!(load_failures(&maps).is_empty(), "none kept");
         let mut failed = Failures::new();

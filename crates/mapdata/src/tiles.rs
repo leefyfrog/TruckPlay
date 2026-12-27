@@ -5,7 +5,7 @@
 //! sea's huge outlines are cut cheaply. A feature appears from its `minzoom` on, simplified to half a
 //! pixel at each zoom; the last zoom's tiles are finer still, since the map zooms in past them.
 
-use std::collections::HashMap;
+use crate::fast::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -887,7 +887,7 @@ pub(crate) fn bytes_field(bytes: &mut Vec<u8>, field: u32, value: &[u8]) {
 
 /// Tiles written so far per zoom, for a summary.
 pub fn count_tiles(dir: &Path) -> HashMap<u8, usize> {
-    let mut counts = HashMap::new();
+    let mut counts = HashMap::default();
     for z in 0..=24u8 {
         let Ok(columns) = std::fs::read_dir(dir.join(z.to_string())) else { continue };
         let tiles = columns
@@ -980,7 +980,7 @@ mod tests {
 
     #[test]
     fn adds_a_layer_to_the_tiles_already_written() {
-        let dir = std::env::temp_dir().join(format!("westplay-tiles-append-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("truckplay-tiles-append-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let feature = |layer, at: f64| Feature {
             layer,
@@ -1068,6 +1068,41 @@ mod tests {
         assert!(!is_sea_only(&tile(vec![square(SEA_LAYER, 0.5, 0.75, None)]), BUFFER));
     }
 
+    /// The instrument cluster's own reader finds on the ground what was written here.
+    #[test]
+    fn the_instrument_cluster_reads_these_tiles() {
+        use truckplay_cluster::tiles::{Bounds, Class, Ground, Stop, Tiles, tile_at};
+        let dir = crate::test_dir::TempDir::new();
+        // Rouen or thereabouts, in the game's metres.
+        let (x, z) = (-35_000.0f64, -8_000.0f64);
+        let at = |dx: f64, dz: f64| crate::area::to_mercator([(x + dx) as f32, (z + dz) as f32]);
+        let feature = |layer, props, geometry| Feature { layer, minzoom: 14, maxzoom: u8::MAX, props, geometry };
+        let ring = |size: f64| vec![vec![at(-size, -size), at(size, -size), at(size, size), at(-size, size), at(-size, -size)]];
+        let road = vec![("class", Value::Str("motorway".into())), ("width", Value::Num(14.5)), ("level", Value::Num(1.0)), ("tunnel", Value::Bool(true))];
+        let features = vec![
+            feature("land", Vec::new(), Geometry::Polygon(ring(900.0))),
+            feature("area", vec![("color", Value::Num(3.0))], Geometry::Polygon(ring(200.0))),
+            feature("road", road, Geometry::Lines(vec![vec![at(-100.0, 40.0), at(0.0, 0.0), at(150.0, -20.0)]])),
+            feature("place", vec![("kind", Value::Str("fuel".into())), ("name", Value::Str("Rouen".into()))], Geometry::Point(at(60.0, 30.0))),
+            feature("place", vec![("kind", Value::Str("company".into()))], Geometry::Point(at(0.0, 0.0))),
+        ];
+        write_tiles(features, TileOptions::default(), &dir.path, None, &mut |_| {}).unwrap();
+        let mut tiles = Tiles::in_folder(dir.path.clone());
+        let here = [x as f32, z as f32];
+        assert!(dir.path.join(format!("14/{}/{}.pbf", tile_at(here).0, tile_at(here).1)).exists());
+        assert!(tiles.read(Bounds { from: here, to: here }, 9));
+        let tile = tiles.shown().next().unwrap();
+        let near = |a: [f32; 2], dx: f32, dz: f32| (a[0] - here[0] - dx).abs() < 0.6 && (a[1] - here[1] - dz).abs() < 0.6;
+        let [road] = &tile.roads[..] else { panic!("{:?}", tile.roads) };
+        assert_eq!((road.class, road.width, road.level, road.tunnel), (Class::Motorway, 14.5, 1, true));
+        assert!(road.line.iter().any(|&place| near(place, 0.0, 0.0)), "{:?}", road.line);
+        let [(Stop::Fuel, fuel)] = tile.stops[..] else { panic!("{:?}", tile.stops) };
+        assert!(near(fuel, 60.0, 30.0));
+        let grounds: Vec<Ground> = tile.shapes.iter().map(|shape| shape.ground).collect();
+        assert_eq!(grounds, [Ground::Land, Ground::Area(3)]);
+        assert!(tile.shapes[1].rings[0].iter().any(|&place| near(place, 200.0, -200.0)));
+    }
+
     #[test]
     fn tiles_of_open_sea_alone_are_listed_not_written_and_given_back_under_what_comes_after() {
         let dir = crate::test_dir::TempDir::new();
@@ -1126,7 +1161,7 @@ mod tests {
 
     #[test]
     fn writes_only_tiles_with_something_shown() {
-        let dir = std::env::temp_dir().join(format!("westplay-tiles-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("truckplay-tiles-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         // A short road near the middle of the world, shown from zoom 2.
         let road = |minzoom, maxzoom| Feature {

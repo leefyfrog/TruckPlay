@@ -21,6 +21,9 @@ function show(kind: 'volume' | 'brightness', level: number): void {
 
 /** Shows `volume` (0 to 1) for a moment: a keybind changed it. */
 export function showVolume(volume: number): void {
+  // The app's own slider shows it already.
+  const own = document.querySelector('.sp-volume, .am-volume, .pl-volume, .ytm-volume')
+  if (own?.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return
   show('volume', volume)
 }
 

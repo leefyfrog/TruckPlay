@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Button, Note, Panel } from '../room/parts'
-import { n, useWords } from '../room/room'
+import { explain, n, useWords } from '../room/room'
 import { GLOW, ON_SCREEN, useScreenAt, useTour } from '../room/screen'
 import { finishSetup } from '../setup'
 import type { CompanionWords, SectionId } from './words'
@@ -44,6 +44,7 @@ export function TourCard({
  */
 export function Launch({ done }: { done(): void }) {
   const [error, setError] = useState<string | null>(null)
+  const [finishing, setFinishing] = useState(false)
   const words = useWords()
   useScreenAt('dashboard', GLOW.dashboard, null)
   useTour(
@@ -59,11 +60,17 @@ export function Launch({ done }: { done(): void }) {
       title={words.launch.title}
       action={
         <Button
+          busy={finishing}
+          disabled={finishing}
           onClick={() => {
             setError(null)
+            setFinishing(true)
             finishSetup()
               .then(done)
-              .catch((e: unknown) => setError(String(e)))
+              .catch((e: unknown) => {
+                setFinishing(false)
+                setError(explain(words, e))
+              })
           }}
         >
           {words.launch.done}

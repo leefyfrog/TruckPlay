@@ -1,4 +1,4 @@
-//! WestPlay's settings: one store the app keeps on disk, read and changed by the companion window (and, later,
+//! TruckPlay's settings: one store the app keeps on disk, read and changed by the companion window (and, later,
 //! the in-cabin Settings app), applied live by the host.
 //!
 //! Saved as JSON with a version number (`settings.json` in the app's config folder). Loading is forgiving, so
@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
-use westplay_shared::{KEYBIND_COUNT, Keybind, keybind_value};
+use truckplay_shared::{KEYBIND_COUNT, Keybind, keybind_value};
 
 /// Version of the settings file format. Bump it, and teach [`migrate`] the step, when a setting's meaning
 /// or shape changes (adding a setting needs neither: it takes its default).
@@ -35,10 +35,180 @@ pub struct Settings {
     pub sound: SoundSettings,
     #[serde(deserialize_with = "lenient")]
     pub map: MapSettings,
-    /// The language WestPlay speaks, in the cab and the companion (the companion's Setup page): one of the
+    /// The language TruckPlay speaks, in the cab and the companion (the companion's Setup page): one of the
     /// game's, by its code (`tr_tr`), or `None`: the game's own (owner 2026-11-03).
     #[serde(deserialize_with = "lenient")]
     pub language: Option<LanguageCode>,
+    #[serde(deserialize_with = "lenient")]
+    pub options: Options,
+}
+
+/// How TruckPlay's window and its players behave (the companion's Truck Screen and Controls pages).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Options {
+    /// TruckPlay's window starts minimized (with `tray`, only in the tray).
+    pub start_minimized: bool,
+    /// Minimized or closed, the window leaves TruckPlay running in the tray by the clock.
+    pub tray: bool,
+    /// How far a press of a volume key turns the music, percent (`VOLUME_STEPS`).
+    pub volume_step: u32,
+    /// YouTube's ads kept out. Off, for YouTube Premium: videos start without the wait it can cause.
+    pub block_ads: bool,
+    /// The microphone the voice assistant hears (`assistant::Microphone`'s id); `None`: Windows' default.
+    pub microphone: Option<String>,
+    /// The voice assistant answers aloud, not only on the screen.
+    pub speak: bool,
+    /// The truck's screen rests while nothing happens on it (`light::calm`).
+    pub rest: bool,
+    /// Nothing is drawn while the player is in another window (`focus`).
+    pub focus: bool,
+    /// TruckPlay's instrument cluster (`cluster`).
+    #[serde(deserialize_with = "lenient")]
+    pub cluster: ClusterSettings,
+    /// What speeds and distances are shown in, on the screen and the cluster.
+    #[serde(deserialize_with = "lenient")]
+    pub units: Units,
+}
+
+/// What speeds and distances are shown in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Units {
+    /// As the game's own options have it.
+    #[default]
+    Auto,
+    Kmh,
+    Mph,
+}
+
+/// TruckPlay's instrument cluster over the truck's own dashboard display, and where on it: percent of the display's size,
+/// and of half of it from its middle (right and down).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, from = "ClusterFile")]
+pub struct ClusterSettings {
+    pub on: bool,
+    pub view: ClusterView,
+    pub theme: ClusterTheme,
+    pub color: ClusterColor,
+    /// Notifications on it, for a moment.
+    pub notices: bool,
+    /// A warning while a vehicle is in a blind spot.
+    pub blind: bool,
+    pub width: i32,
+    pub height: i32,
+    pub right: i32,
+    pub lower: i32,
+}
+
+/// What the cluster shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClusterView {
+    /// The map over all of it, the dials at its sides.
+    #[default]
+    Map,
+    /// Two large dials.
+    Gauges,
+    /// The trip's figures between them.
+    Trip,
+    /// The speed alone, for the night.
+    Quiet,
+}
+
+/// How it's drawn: `truckplay_cluster::LOOKS`, in their order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClusterTheme {
+    /// TruckPlay's own.
+    #[default]
+    #[serde(rename = "truckplay")]
+    TruckPlay,
+    Sport,
+    Chrome,
+    Vintage,
+    Neon,
+    Carbon,
+    Arctic,
+    Digital,
+    Amber,
+    Midnight,
+    Gold,
+    Race,
+    Ocean,
+    Sunset,
+    Minimal,
+    Stealth,
+}
+
+/// The colour of its arcs: the theme's own, or one chosen over it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClusterColor {
+    #[default]
+    Auto,
+    Blue,
+    Red,
+    Orange,
+    Green,
+    Purple,
+    White,
+}
+
+/// [`ClusterSettings`] as a file has them: one from before there were views says only whether there's a `map`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct ClusterFile {
+    on: bool,
+    map: Option<bool>,
+    #[serde(deserialize_with = "lenient")]
+    view: Option<ClusterView>,
+    #[serde(deserialize_with = "lenient")]
+    theme: ClusterTheme,
+    #[serde(deserialize_with = "lenient")]
+    color: ClusterColor,
+    notices: bool,
+    blind: bool,
+    width: i32,
+    height: i32,
+    right: i32,
+    lower: i32,
+}
+
+impl Default for ClusterFile {
+    fn default() -> Self {
+        let ClusterSettings { on, view: _, theme, color, notices, blind, width, height, right, lower } = ClusterSettings::default();
+        Self { on, map: None, view: None, theme, color, notices, blind, width, height, right, lower }
+    }
+}
+
+impl From<ClusterFile> for ClusterSettings {
+    fn from(file: ClusterFile) -> Self {
+        let ClusterFile { on, map, view, theme, color, notices, blind, width, height, right, lower } = file;
+        let before = if map == Some(false) { ClusterView::Gauges } else { ClusterView::Map };
+        Self { on, view: view.unwrap_or(before), theme, color, notices, blind, width, height, right, lower }
+    }
+}
+
+impl Default for ClusterSettings {
+    fn default() -> Self {
+        Self { on: true, view: ClusterView::Map, theme: ClusterTheme::TruckPlay, color: ClusterColor::Auto, notices: true, blind: true, width: 100, height: 100, right: 0, lower: 0 }
+    }
+}
+
+const VOLUME_STEPS: [u32; 4] = [1, 2, 5, 10];
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { start_minimized: false, tray: false, volume_step: 5, block_ads: true, microphone: None, speak: true, rest: true, focus: true, cluster: ClusterSettings::default(), units: Units::Auto }
+    }
+}
+
+impl Options {
+    /// The volume step, one there is.
+    pub fn step(&self) -> u32 {
+        if VOLUME_STEPS.contains(&self.volume_step) { self.volume_step } else { 5 }
+    }
 }
 
 /// One of the game's language codes, as its `config.cfg` writes them (`tr_tr`, `pt_br`): two letters, `_`, two.
@@ -74,14 +244,17 @@ pub struct MapSettings {
     pub buildings: bool,
     pub roads: bool,
     /// Prepare Maps Faster: a build on every processor thread, drawing more at once while it has taken less than
-    /// four fifths of the PC's memory (`westplay_mapdata::threads::FULL_SHARE`), for PCs with plenty of both
-    /// (owner 2026-11-06). Off: half the processor, the memory kept low.
+    /// four fifths of the PC's memory (`truckplay_mapdata::threads::FULL_SHARE`), for PCs with plenty of both
+    /// (owner 2026-11-06). Off: half the processor, the memory kept low. On unless turned off, the builder below
+    /// everything else's priority: under a name of its own in the file, as `fast` was written there as off before
+    /// anyone chose.
+    #[serde(rename = "fullSpeed")]
     pub fast: bool,
 }
 
 impl Default for MapSettings {
     fn default() -> Self {
-        Self { buildings: true, roads: true, fast: false }
+        Self { buildings: true, roads: true, fast: true }
     }
 }
 
@@ -121,13 +294,27 @@ impl SoundSettings {
 }
 
 /// Which GPU the cab is drawn on (the companion's Truck Screen): one the player chose, by its id
-/// (`graphics::Adapter::id`), or (`None`) the one WestPlay picks. A chosen GPU that's gone (an external one
-/// unplugged) leaves WestPlay picking.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// (`graphics::Adapter::id`), or (`None`) the one TruckPlay picks. A chosen GPU that's gone (an external one
+/// unplugged) leaves TruckPlay picking.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GraphicsSettings {
     #[serde(deserialize_with = "lenient")]
     pub gpu: Option<String>,
+    /// Light mode ([`crate::light`]): less of the graphics card, the processor and the memory, for weaker PCs.
+    pub light: bool,
+    /// The most frames a second given to the game (`None`: as light mode says).
+    #[serde(deserialize_with = "lenient")]
+    pub fps: Option<u32>,
+    /// How much of its full size the cab's map is drawn at, percent (`None`: as light mode and the game's frame rate say).
+    #[serde(deserialize_with = "lenient")]
+    pub map_sharpness: Option<u32>,
+}
+
+impl Default for GraphicsSettings {
+    fn default() -> Self {
+        Self { gpu: None, light: true, fps: None, map_sharpness: None }
+    }
 }
 
 /// How the screen looks: its wallpaper (chosen in the cab's Settings or the companion's Customize) and its
@@ -135,11 +322,11 @@ pub struct GraphicsSettings {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LookSettings {
-    /// A wallpaper's id: one of WestPlay's (`plain`) or the player's (`custom:…`, `customize`). None:
+    /// A wallpaper's id: one of TruckPlay's (`plain`) or the player's (`custom:…`, `customize`). None:
     /// the cabin page's own default.
     #[serde(deserialize_with = "lenient")]
     pub wallpaper: Option<String>,
-    /// One of the player's icon sets, by name. None: WestPlay's own icons.
+    /// One of the player's icon sets, by name. None: TruckPlay's own icons.
     #[serde(deserialize_with = "lenient")]
     pub icon_set: Option<String>,
     /// Light or dark icons, or (`auto`) as the screen is.
@@ -258,7 +445,7 @@ impl<'de> Deserialize<'de> for KeyCode {
     }
 }
 
-/// The keys for what WestPlay does from the game (owner 2026-10-21: every keybind customizable in the
+/// The keys for what TruckPlay does from the game (owner 2026-10-21: every keybind customizable in the
 /// companion): the playing app's volume up and down a step, and play or pause it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -268,6 +455,8 @@ pub struct Keybinds {
     pub play_pause: Binding,
     pub brightness_down: Binding,
     pub brightness_up: Binding,
+    pub assistant: Binding,
+    pub cluster_view: Binding,
 }
 
 impl<'de> Deserialize<'de> for Keybinds {
@@ -285,6 +474,8 @@ impl<'de> Deserialize<'de> for Keybinds {
             play_pause: binding("playPause", defaults.play_pause),
             brightness_down: binding("brightnessDown", defaults.brightness_down),
             brightness_up: binding("brightnessUp", defaults.brightness_up),
+            assistant: binding("assistant", defaults.assistant),
+            cluster_view: binding("clusterView", defaults.cluster_view),
         })
     }
 }
@@ -301,12 +492,14 @@ impl Default for Keybinds {
             volume_up: with_key(0x33),
             brightness_down: with_key(0x34),
             brightness_up: with_key(0x35),
+            assistant: with_key(0x36),
+            cluster_view: with_key(0x37),
         }
     }
 }
 
 impl Keybinds {
-    /// Each keybind as the bridge carries it ([`westplay_shared::keybind_value`]), in [`Keybind::ALL`]'s order. One
+    /// Each keybind as the bridge carries it ([`truckplay_shared::keybind_value`]), in [`Keybind::ALL`]'s order. One
     /// pressed as one before it is (a player's own Alt+4 for a volume key, from before the brightness keys took 4
     /// and 5 by default) is left unbound (0): the player's own keeps the key, and one press never does two things.
     pub fn bridge_values(&self) -> [u32; KEYBIND_COUNT] {
@@ -317,6 +510,8 @@ impl Keybinds {
                 Keybind::PlayPause => self.play_pause,
                 Keybind::BrightnessDown => self.brightness_down,
                 Keybind::BrightnessUp => self.brightness_up,
+                Keybind::Assistant => self.assistant,
+                Keybind::ClusterView => self.cluster_view,
             };
             keybind_value(binding.key.virtual_key(), binding.with_interaction_key)
         });
@@ -324,7 +519,7 @@ impl Keybinds {
     }
 }
 
-/// A key for one of WestPlay's actions, pressed alone or while holding the interaction key (while using the
+/// A key for one of TruckPlay's actions, pressed alone or while holding the interaction key (while using the
 /// screen, toggled).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -333,16 +528,45 @@ pub struct Binding {
     pub with_interaction_key: bool,
 }
 
-/// How WestPlay sits on the truck's screen.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// How TruckPlay sits on the truck's screen.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ScreenSettings {
     #[serde(deserialize_with = "lenient")]
     pub truck_strip: TruckStrip,
+    /// How large everything on the screen is, percent of the size made for it (the page's steps: ui zoom.ts).
+    #[serde(deserialize_with = "lenient_size")]
+    pub zoom: u32,
+    /// How large the cursor is, percent.
+    #[serde(deserialize_with = "lenient_size")]
+    pub cursor_size: u32,
 }
 
-/// The truck's own strip beside WestPlay (the Scania Smart Dash's, the DAF's status bar): kept where the
-/// truck has one, or WestPlay takes the whole screen. The cabin page applies it (`oemMode` there), and its
+impl Default for ScreenSettings {
+    fn default() -> Self {
+        Self { truck_strip: TruckStrip::Auto, zoom: 100, cursor_size: 100 }
+    }
+}
+
+impl ScreenSettings {
+    /// How large the cursor is drawn: as chosen, and larger with everything else.
+    pub fn cursor(&self) -> f32 {
+        self.cursor_size as f32 / 100.0 * (self.zoom as f32 / 100.0)
+    }
+}
+
+/// A size in percent, 50 to 300; anything that isn't a number is 100.
+pub fn size(percent: f64) -> u32 {
+    if percent.is_finite() { percent.clamp(50.0, 300.0).round() as u32 } else { 100 }
+}
+
+fn lenient_size<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_f64().map_or(100, size))
+}
+
+/// The truck's own strip beside TruckPlay (the Scania Smart Dash's, the DAF's status bar): kept where the
+/// truck has one, or TruckPlay takes the whole screen. The cabin page applies it (`oemMode` there), and its
 /// Settings can change it (Appearance › Vehicle Bar), as the companion's Controls can.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -391,7 +615,7 @@ impl Default for Sensitivity {
 }
 
 /// Deserializes a field, falling back to its default when the stored value doesn't fit (a typo, or a value
-/// a newer version of WestPlay wrote), instead of failing the whole file.
+/// a newer version of TruckPlay wrote), instead of failing the whole file.
 fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(deserializer: D) -> Result<T, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(T::deserialize(value).unwrap_or_default())
@@ -520,13 +744,13 @@ mod tests {
                 volume_up: Binding { key: KeyCode::new(0x6b).unwrap(), with_interaction_key: false },
                 ..Keybinds::default()
             },
-            screen: ScreenSettings { truck_strip: TruckStrip::Off },
+            screen: ScreenSettings { truck_strip: TruckStrip::Off, zoom: 140, cursor_size: 150 },
             look: LookSettings {
                 wallpaper: Some("custom:Dusk".into()),
                 icon_set: Some("Retro".into()),
                 icon_style: IconStyle::Dark,
             },
-            graphics: GraphicsSettings { gpu: Some("10de:2702:00000000:161".into()) },
+            graphics: GraphicsSettings { gpu: Some("10de:2702:00000000:161".into()), light: false, fps: Some(30), map_sharpness: Some(100) },
             sound: SoundSettings {
                 equalizer: crate::speakers::Equalizer { bass: -3, mid: 1, treble: 2 },
                 custom: true,
@@ -534,6 +758,18 @@ mod tests {
             },
             map: MapSettings { buildings: false, roads: false, fast: true },
             language: LanguageCode::new("pt_br"),
+            options: Options {
+                start_minimized: true,
+                tray: true,
+                volume_step: 2,
+                block_ads: false,
+                microphone: Some(r"HKEY_LOCAL_MACHINE\SOFTWARE\Mic".into()),
+                speak: false,
+                rest: false,
+                focus: false,
+                cluster: ClusterSettings { on: false, view: ClusterView::Trip, theme: ClusterTheme::Neon, color: ClusterColor::Purple, notices: false, blind: false, width: 80, height: 90, right: -5, lower: 10 },
+                units: Units::Mph,
+            },
         };
         let json = to_json(&settings);
         assert!(json.contains("\"coach\": \"passengers\""), "{json}");
@@ -543,6 +779,26 @@ mod tests {
         assert!(json.contains("\"truckStrip\": \"off\""), "{json}");
         assert!(json.contains("\"language\": \"pt_br\""), "{json}");
         assert_eq!(parse(&json).unwrap(), settings);
+    }
+
+    #[test]
+    fn a_volume_step_there_is_none_of_is_the_usual() {
+        assert_eq!(parse(r#"{"version": 2, "options": {"volumeStep": 10}}"#).unwrap().options.step(), 10);
+        assert_eq!(parse(r#"{"version": 2, "options": {"volumeStep": 90}}"#).unwrap().options.step(), 5);
+        assert!(parse(r#"{"version": 2}"#).unwrap().options.block_ads);
+        // A cluster's settings from before it had a map; units there are none of.
+        let before = parse(r#"{"version": 2, "options": {"cluster": {"on": true, "width": 90}, "units": "knots"}}"#).unwrap().options;
+        assert_eq!((before.cluster.view, before.cluster.width, before.units), (ClusterView::Map, 90, Units::Auto));
+    }
+
+    #[test]
+    fn a_cluster_from_before_its_views_keeps_what_it_showed() {
+        let view = |cluster: &str| parse(&format!(r#"{{"version": 2, "options": {{"cluster": {cluster}}}}}"#)).unwrap().options.cluster;
+        assert_eq!(view(r#"{"map": false}"#).view, ClusterView::Gauges);
+        assert_eq!(view(r#"{"map": true, "right": 3}"#), ClusterSettings { right: 3, ..ClusterSettings::default() });
+        assert_eq!(view(r#"{"map": true, "view": "quiet", "color": "red"}"#).view, ClusterView::Quiet);
+        // One there is none of: the rest kept.
+        assert_eq!(view(r#"{"view": "hologram", "theme": "lava", "color": "beige", "width": 80}"#), ClusterSettings { width: 80, ..ClusterSettings::default() });
     }
 
     #[test]
@@ -565,8 +821,15 @@ mod tests {
             [with_key(0x34), with_key(0x35)]
         );
         // Files from before the truck strip was a setting keep it on Auto.
-        assert_eq!(partial.screen.truck_strip, TruckStrip::Auto);
-        // And from before the GPU was: WestPlay picks it.
+        assert_eq!(partial.screen, ScreenSettings::default());
+        // From before there was a zoom, or not a size: as made; out of range: the nearest.
+        let sizes = |json: &str| {
+            let screen = parse(json).unwrap().screen;
+            (screen.zoom, screen.cursor_size)
+        };
+        assert_eq!(sizes(r#"{"screen": {"truckStrip": "off"}}"#), (100, 100));
+        assert_eq!(sizes(r#"{"screen": {"zoom": "big", "cursorSize": 9000}}"#), (100, 300));
+        // And from before the GPU was: TruckPlay picks it.
         assert_eq!(partial.graphics.gpu, None);
         // And from before the map's buildings and roads could be switched: they stay on.
         assert!(partial.map.buildings && partial.map.roads);
@@ -623,12 +886,15 @@ mod tests {
         // Volume up, Volume down, Play/Pause, Brightness down, Brightness up, as the bridge orders them.
         assert_eq!(
             defaults.bridge_values(),
-            [with_key(0x33), with_key(0x31), with_key(0x32), with_key(0x34), with_key(0x35)]
+            [with_key(0x33), with_key(0x31), with_key(0x32), with_key(0x34), with_key(0x35), with_key(0x36), with_key(0x37)]
         );
         // A player's own Alt+4 for Volume up (from before the brightness keys): theirs keeps it.
         let own = Binding { key: KeyCode::new(0x34).unwrap(), with_interaction_key: true };
         let keybinds = Keybinds { volume_up: own, ..defaults };
-        assert_eq!(keybinds.bridge_values(), [with_key(0x34), with_key(0x31), with_key(0x32), 0, with_key(0x35)]);
+        assert_eq!(
+            keybinds.bridge_values(),
+            [with_key(0x34), with_key(0x31), with_key(0x32), 0, with_key(0x35), with_key(0x36), with_key(0x37)]
+        );
         // 4 alone is another keybind than Alt+4.
         let alone = Binding { key: KeyCode::new(0x34).unwrap(), with_interaction_key: false };
         let keybinds = Keybinds { volume_up: alone, ..defaults };
@@ -663,7 +929,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_file_is_set_aside() {
-        let dir = std::env::temp_dir().join(format!("westplay-settings-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("truckplay-settings-test-{}", std::process::id()));
         let file = SettingsFile::in_dir(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("settings.json"), "{ not json").unwrap();

@@ -8,6 +8,7 @@ export type SettingsPage =
   | 'textSize'
   | 'wallpaper'
   | 'dashboard'
+  | 'clusterThemes'
   | 'nowPlaying'
   | 'sound'
   | 'equalizer'
@@ -20,6 +21,7 @@ export type SettingsPage =
 export const PARENT: Partial<Record<SettingsPage, SettingsPage>> = {
   textSize: 'appearance',
   equalizer: 'sound',
+  clusterThemes: 'dashboard',
   searchEngine: 'safari',
   clearHistory: 'safari',
 }

@@ -1,0 +1,201 @@
+/* Tools (ToolsApp.tsx), over the Truck app's pieces (truck/truck.css). */
+
+.shell .tools-calculator {
+  height: 100%;
+  min-height: 460px;
+  max-width: 620px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.shell .tools-calculator output {
+  flex: none;
+  padding: 0 12px 8px;
+  text-align: right;
+  font-size: 72px;
+  line-height: 1.2;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+
+.shell .tools-calculator > div {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  grid-auto-rows: 1fr;
+  gap: 10px;
+}
+
+.shell .tools-calculator button,
+.shell .tools-pad button {
+  border-radius: 20px;
+  background: var(--apple-card);
+  color: var(--apple-label);
+  font-size: 32px;
+  font-weight: 600;
+}
+
+.shell .tools-calculator [data-zero] {
+  grid-column: span 2;
+}
+
+.shell .tools-calculator [data-kind='top'] {
+  background: var(--apple-fill-tertiary);
+}
+
+.shell .tools-calculator [data-kind='do'] {
+  background: #ff9f0a;
+  color: #fff;
+}
+
+.shell .tools-calculator [aria-pressed] {
+  background: #fff;
+  color: #ff9f0a;
+  box-shadow: inset 0 0 0 3px #ff9f0a;
+}
+
+.shell .tools-convert {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+  margin-top: 24px;
+}
+
+.shell .tools-result {
+  flex: 1 1 300px;
+}
+
+.shell .tools-result p {
+  margin: 0 0 6px;
+  font-size: 30px;
+  color: var(--apple-label-secondary);
+}
+
+.shell .tools-result b {
+  font-size: 68px;
+  line-height: 1.15;
+  color: var(--apple-label);
+  font-variant-numeric: tabular-nums;
+}
+
+.shell .tools-pad {
+  flex: 1 1 320px;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.shell .tools-pad button {
+  height: 88px;
+}
+
+.shell .tools-add {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.shell .tools-add .text-field {
+  flex: 1;
+}
+
+.shell .tools-add .truck-action {
+  margin: 0;
+}
+
+.shell .truck-list .tools-note {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  color: var(--apple-label);
+  text-align: left;
+}
+
+.shell .tools-note i {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 2.5px solid var(--apple-label-tertiary);
+  box-sizing: border-box;
+  font-style: normal;
+  font-weight: 700;
+}
+
+.shell .tools-note[aria-checked='true'] i {
+  background: #30a94b;
+  border-color: #30a94b;
+  color: #fff;
+}
+
+.shell .tools-note[aria-checked='true'] b {
+  opacity: 0.5;
+  text-decoration: line-through;
+}
+
+.tools-fps-text {
+  max-width: 760px;
+  margin: 8px 0 18px;
+  font-size: calc(24px * min(1.4, var(--text-scale, 1)));
+  line-height: 1.35;
+}
+
+.tools-fps-note {
+  max-width: 760px;
+  margin: 16px 0 0;
+  font-size: calc(17px * min(1.4, var(--text-scale, 1)));
+  color: var(--apple-label-secondary);
+}
+
+.tools-fps-text + .truck-cards {
+  margin-bottom: 18px;
+}
+
+.tools-fps-note.before {
+  margin: 0 0 18px;
+}
+
+.tools-fps-advice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  max-width: 760px;
+  margin: 0 0 18px;
+  padding: 16px 20px;
+  box-sizing: border-box;
+  border-radius: 20px;
+  background: var(--apple-fill-tertiary, rgb(120 120 128 / 0.16));
+}
+
+.tools-fps-advice span {
+  min-width: 0;
+}
+
+.tools-fps-advice b,
+.tools-fps-advice small {
+  display: block;
+}
+
+.tools-fps-advice b {
+  font-size: calc(22px * min(1.4, var(--text-scale, 1)));
+}
+
+.tools-fps-advice small {
+  margin-top: 4px;
+  font-size: calc(17px * min(1.4, var(--text-scale, 1)));
+  color: var(--apple-label-secondary);
+}
+
+.tools-fps-advice .truck-action {
+  flex: none;
+  margin: 0;
+}

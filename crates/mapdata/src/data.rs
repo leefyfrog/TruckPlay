@@ -2,7 +2,7 @@
 //! apart from the items in `.base`, each keyed by its item's uid. The map reads the roads' terrain sides,
 //! where the water beside a road is.
 
-use std::collections::HashMap;
+use crate::fast::HashMap;
 
 use crate::reader::Reader;
 use crate::sector::{

@@ -1,5 +1,5 @@
-// WestPlay, in Apple Music's web player (apple_music.rs): Apple's own page, run hidden under the cab. The Music
-// app the player sees is WestPlay's own; this answers its questions and plays as it asks, through the page's
+// TruckPlay, in Apple Music's web player (apple_music.rs): Apple's own page, run hidden under the cab. The Music
+// app the player sees is TruckPlay's own; this answers its questions and plays as it asks, through the page's
 // own player (MusicKit, which the page runs and configures itself):
 //
 // - Questions (Home, New, Radio, the Library, a search, an album's, playlist's or artist's page) are asked of
@@ -31,6 +31,42 @@
   ]
   const kindOf = (url) => REQUESTS.find(([pattern]) => pattern.test(String(url)))?.[1] ?? null
   const pageFetch = window.fetch.bind(window)
+
+  // --- Previews through the truck's speakers --------------------------------------------------------------------
+  //
+  // Signed out, a song is its preview: a file on another of Apple's sites, given to an audio element as it is. The
+  // browser gives such sound to Web Audio (cab_sound.js: the speakers) only if it was asked for with the site's leave
+  // (`crossOrigin`), and silence otherwise: so it's asked for so. Leave not given, it fails to load: asked for again
+  // as the page asked, and it plays, though not from the speakers (cab_sound.js `guarded`).
+  const source = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src')
+  const refused = new Set()
+  if (source?.set) {
+    Object.defineProperty(HTMLMediaElement.prototype, 'src', {
+      ...source,
+      set(address) {
+        try {
+          const { protocol, origin } = new URL(address, location.href)
+          const elsewhere = /^https?:$/.test(protocol) && origin !== location.origin
+          if (elsewhere && this.tagName === 'AUDIO' && this.crossOrigin === null && !refused.has(origin)) {
+            this.crossOrigin = 'anonymous'
+            const again = (event) => {
+              if (this.currentSrc && new URL(this.currentSrc).origin !== origin) return
+              event.stopImmediatePropagation()
+              refused.add(origin)
+              this.crossOrigin = null
+              source.set.call(this, address)
+              this.play?.().catch(() => {})
+            }
+            this.addEventListener('error', again, { once: true, capture: true })
+            this.addEventListener('loadedmetadata', () => this.removeEventListener('error', again, true), { once: true })
+          }
+        } catch {
+          // Not an address: as the page has it.
+        }
+        source.set.call(this, address)
+      },
+    })
+  }
 
   // --- The next song, prepared --------------------------------------------------------------------------------
   //
@@ -1089,7 +1125,7 @@
       const [type, key] = split(id)
       await api('/v1/me/library', { [`ids[${type}]`]: key }, 'POST')
     },
-    // Signing out: MusicKit forgets the account (its token, kept in the page's storage), then WestPlay
+    // Signing out: MusicKit forgets the account (its token, kept in the page's storage), then TruckPlay
     // forgets Apple's cookies and loads the page again.
     signOut: async () => {
       const music = await ready
@@ -1199,7 +1235,7 @@
 
   // The truck's own speakers (cab_sound.js, loaded first): Apple's audio element (not the muted videos of
   // its moving covers), told the speakers, the head and the camera by the host, kept on the element there is.
-  const cab = window.westplayCabSound?.(() => {
+  const cab = window.truckplayCabSound?.(() => {
     const audio = [...document.querySelectorAll('audio')]
     return audio.find((each) => !each.paused) ?? audio.at(-1) ?? null
   }, post)

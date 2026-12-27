@@ -2,7 +2,7 @@ import { type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEf
 import { type SignedIn, useAskOnce, useSignedIn } from './accounts'
 import { appVersion, call, PREVIEW_TUTORIAL } from './bridge'
 import { Onboarding } from './onboarding/Onboarding'
-import { chosenLanguage, percent, type Words, wordsFor } from './onboarding/words'
+import { chosenLanguage, percent, WORDS, type Words } from './onboarding/words'
 import { About } from './pages/About'
 import { useHeldKey } from './pages/heldKey'
 import { Lesson, TouchLayer } from './pages/Lesson'
@@ -14,6 +14,8 @@ import { type MapProgress, useMapProgress } from './mapProgress'
 import { MapPage } from './pages/MapPage'
 import { screenState } from './pages/page'
 import { ScreenPage } from './pages/ScreenPage'
+import { InstallWarning } from './pages/Checklist'
+import { useInstallCheck } from './installCheck'
 import { Setup } from './pages/Setup'
 import { Support } from './pages/Support'
 import { LanguageSheet } from './pages/LanguageSheet'
@@ -21,8 +23,8 @@ import { UninstallSheet } from './pages/UninstallSheet'
 import { FinishUpdate, UpdateSheet } from './pages/UpdateSheet'
 import { GameStoppedSheet } from './pages/GameStoppedSheet'
 import { useGameStopped } from './gameStopped'
-import { type CompanionWords, companionWords, type SectionId } from './pages/words'
-import { RoomText, n, WordsContext } from './room/room'
+import { COMPANION_WORDS, type CompanionWords, type SectionId } from './pages/words'
+import { RoomText, n, useGameRunning, WordsContext } from './room/room'
 import './room/room.css'
 import { GLOW, type Screen, ScreenContext } from './room/screen'
 import { type Banner, GlassCursor, type Pose, TruckScreen } from './room/TruckScreen'
@@ -37,7 +39,7 @@ import { DEFAULT_KEY, type SettingsState, useSettings } from './useSettings'
 
 /**
  * The companion window: its onboarding on the first run (until it's gone through), then the room it ends in.
- * The truck's screen stays in its dark room, turned aside at the right, the live WestPlay on it; the
+ * The truck's screen stays in its dark room, turned aside at the right, the live TruckPlay on it; the
  * sections are a list at the left, each with what it is now; the page in between. Each section shows on the
  * screen what it's about (its app, its banner, the cursor using it), as the onboarding's steps did.
  */
@@ -50,19 +52,22 @@ export function Companion() {
   const [tutorial, setTutorial] = useState<'lesson' | 'launch' | null>(PREVIEW_TUTORIAL)
   useEffect(() => {
     setupState()
-      .then(setSetup)
+      .then(async (state) => {
+        // The window opens in its language: its words are there before it shows.
+        const code = chosenLanguage(null)
+        await Promise.all([WORDS.load(code), COMPANION_WORDS.load(code)])
+        setSetup(state)
+      })
       .catch((e: unknown) => setSetupError(String(e)))
   }, [])
   useShowWhenReady(setup !== null || setupError !== null)
   // Over the onboarding or the room, whichever is up: a map's preparation stopped by the game starting.
   const [gameStopped, closeGameStopped] = useGameStopped(status)
+  const cw = COMPANION_WORDS.use(chosenLanguage(settings.settings?.language))
 
   if (!setup) return <div className="cp-blank">{setupError ?? ''}</div>
   const over = gameStopped && (
-    <GameStoppedSheet
-      cw={companionWords(chosenLanguage(settings.settings?.language, setup.language))}
-      close={closeGameStopped}
-    />
+    <GameStoppedSheet cw={cw} close={closeGameStopped} />
   )
   if (!setup.finished && !tutorial) {
     // The onboarding set the game up: what's set up is read again (the companion read it before), then its
@@ -143,9 +148,9 @@ function Room({
   /** A sheet over everything (`GameStoppedSheet`). */
   over?: ReactNode
 }) {
-  const code = chosenLanguage(settings.settings?.language, setup.language)
-  const words = wordsFor(code)
-  const cw = companionWords(code)
+  const code = chosenLanguage(settings.settings?.language)
+  const words = WORDS.use(code)
+  const cw = COMPANION_WORDS.use(code)
   const [section, setSection] = useState<SectionId>('screen')
   const [leaving, setLeaving] = useState(false)
   const [phase, setPhase] = useState<Phase>(tutorial ?? 'room')
@@ -154,7 +159,7 @@ function Room({
   const pose: Pose = arrivedPose ? POSE[phase] : 'dive'
   const interactionKey = settings.settings?.interaction.key ?? DEFAULT_KEY
   const held = useHeldKey(interactionKey, settings.settings?.interaction.mode ?? 'hold', phase === 'lesson')
-  const demo = useDemo()
+  const demo = useDemo(phase === 'room')
   const [powered, setPowered] = useState(false)
   const [banner, setBanner] = useState<Banner | null>(null)
   const [scanning, setScanning] = useState(false)
@@ -166,7 +171,7 @@ function Room({
   // Who's signed in, known at once (what was last known), and asked as the companion opens if never known.
   const signedIn = useSignedIn(status)
   useAskOnce()
-  // The uninstall sheet over the room, and the room fading as WestPlay leaves.
+  // The uninstall sheet over the room, and the room fading as TruckPlay leaves.
   const [uninstalling, setUninstalling] = useState(false)
   // The language sheet (Setup).
   const [choosingLanguage, setChoosingLanguage] = useState(false)
@@ -190,9 +195,17 @@ function Room({
     }
   }, [])
 
+  // Whether everything's installed: listed on the Setup page, warned of over any.
+  const running = useGameRunning()
+  const installed = useInstallCheck(status, running)
+  const [repairing, setRepairing] = useState(false)
+  // The new plugin and screens going into the games (`FinishUpdate`), until they're in or put off.
+  const [updating, setUpdating] = useState(setup.outdated.length > 0)
+
   const { send } = demo
   // The room's screen looks as the truck's does: the player's wallpaper and icons, as chosen.
   const look = settings.settings?.look
+  const light = settings.settings?.graphics.light === true
   useEffect(() => {
     if (!demo.ready || !custom) return
     send({
@@ -202,8 +215,13 @@ function Room({
       wallpaper: look?.wallpaper ?? null,
       iconSet: look?.iconSet ?? null,
       iconStyle: look?.iconStyle ?? 'auto',
+      light,
     })
-  }, [demo.ready, custom, look?.wallpaper, look?.iconSet, look?.iconStyle, send])
+  }, [demo.ready, custom, look?.wallpaper, look?.iconSet, look?.iconStyle, light, send])
+  // Light mode is the window's too: the room's screen doesn't float.
+  useEffect(() => {
+    document.documentElement.toggleAttribute('data-light', light)
+  }, [light])
   const lastGo = useRef<{ route: string; at: number } | null>(null)
   const screen: Screen = {
     send,
@@ -228,11 +246,12 @@ function Room({
     settling: () => Math.max(0, arrived.current - performance.now()),
   }
 
-  // On as soon as WestPlay in it is ready: it's been on all along (the player dove into it).
+  // On as soon as TruckPlay in it is ready: it's been on all along (the player dove into it).
   useEffect(() => {
-    if (!demo.ready || powered) return
-    send({ type: 'power', on: true })
-    setPowered(true)
+    // (And off as it's let go of, to be put on again with the next.)
+    if (demo.ready === powered) return
+    if (demo.ready) send({ type: 'power', on: true })
+    setPowered(demo.ready)
   }, [demo.ready, powered, send])
   useEffect(() => {
     if (demo.ready) send({ type: 'language', code })
@@ -293,6 +312,9 @@ function Room({
     custom,
     refreshCustom,
     tutorial: () => setPhase('lesson'),
+    installed,
+    repairing,
+    repaired: () => setRepairing(false),
   }
   return (
     <div
@@ -305,7 +327,7 @@ function Room({
       style={{ '--section-glow': SECTION_GLOW[section] } as CSSProperties}
       onPointerMove={tilt}
     >
-      <TruckScreen frame={demo.frame} ready={demo.ready} pose={pose} glow={glow} banner={banner} scanning={scanning}>
+      <TruckScreen frame={demo.frame} ready={demo.ready} unloaded={demo.unloaded} pose={pose} glow={glow} banner={banner} scanning={scanning}>
         <GlassCursor
           x={cursor?.x ?? 640}
           y={cursor?.y ?? 420}
@@ -349,6 +371,7 @@ function Room({
                 setup={setup}
                 update={update}
                 mapProgress={mapProgress}
+                problems={installed.items?.filter((item) => item.state === 'bad').length ?? 0}
               />
             )}
             {roomShown && section === 'screen' && <ScreenPage {...page} />}
@@ -366,17 +389,36 @@ function Room({
               <LanguageSheet
                 cw={cw}
                 settings={settings}
-                game={chosenLanguage(null, setup.language)}
                 close={() => setChoosingLanguage(false)}
               />
             )}
             {uninstalling && (
-              <UninstallSheet cw={cw} close={() => setUninstalling(false)} farewell={() => setLeavingPc(true)} />
+              <UninstallSheet cw={cw} close={() => setUninstalling(false)} farewell={setLeavingPc} />
             )}
             {updateShown && update && !uninstalling && (
               <UpdateSheet cw={cw} offer={update} close={() => setUpdateShown(false)} />
             )}
-            {phase === 'room' && <FinishUpdate cw={cw} setup={setup} />}
+            {phase === 'room' && (
+              <FinishUpdate
+                cw={cw}
+                setup={setup}
+                ended={() => {
+                  setUpdating(false)
+                  installed.again()
+                }}
+              />
+            )}
+            {phase === 'room' && !uninstalling && !leavingPc && (
+              <InstallWarning
+                checked={installed}
+                running={running}
+                quiet={(updating && running !== true) || repairing}
+                fix={(reinstall) => {
+                  setRepairing(reinstall)
+                  open('setup')
+                }}
+              />
+            )}
             {over}
           </ScreenContext.Provider>
         </RoomText.Provider>
@@ -386,8 +428,8 @@ function Room({
 }
 
 /**
- * The sections, at the left: WestPlay's name and where it is now, then each section with what it is now
- * (WestPlay on or off, the key, who's signed in, the map, the game's version, WestPlay's own or an update), in
+ * The sections, at the left: TruckPlay's name and where it is now, then each section with what it is now
+ * (TruckPlay on or off, the key, who's signed in, the map, the game's version, TruckPlay's own or an update), in
  * groups. The one that's open is lit by a capsule of glass that glides from section to section.
  */
 function SectionList({
@@ -401,6 +443,7 @@ function SectionList({
   setup,
   update,
   mapProgress,
+  problems,
 }: {
   section: SectionId
   open(section: SectionId): void
@@ -412,6 +455,8 @@ function SectionList({
   setup: SetupState
   update: Offer | null
   mapProgress: MapProgress
+  /** How many parts of TruckPlay aren't installed right. */
+  problems: number
 }) {
   const list = useRef<HTMLElement>(null)
   const [lit, setLit] = useState<{ top: number; height: number } | null>(null)
@@ -445,20 +490,23 @@ function SectionList({
             .join(', ') || cw.values.none,
     map: mapValue(status, mapProgress, cw, words),
     // The games set up, by their short names (their versions too long for the list).
-    setup: GAME_KINDS.filter((kind) => setup.games.some((game) => game.kind === kind))
-      .map((kind) => GAME_SHORT_NAMES[kind])
-      .join(' & '),
+    setup:
+      problems > 0
+        ? `${problems} to fix`
+        : GAME_KINDS.filter((kind) => setup.games.some((game) => game.kind === kind))
+            .map((kind) => GAME_SHORT_NAMES[kind])
+            .join(' & '),
     about: update ? cw.update.badge : version,
     support: '',
   }
 
   let place = 2
   return (
-    <nav ref={list} className="cp-list" aria-label="WestPlay">
+    <nav ref={list} className="cp-list" aria-label="TruckPlay">
       <header className="cp-brand ob-in" style={n(0)}>
-        <img src="/westplay.png" alt="" />
+        <img src="/truckplay.png" alt="" />
         <span>
-          <b>WestPlay</b>
+          <b>TruckPlay</b>
           <span className="cp-state" data-state={state}>
             <i />
             {cw.state[state]}
@@ -479,7 +527,7 @@ function SectionList({
               onClick={() => open(id)}
             >
               <b>{cw.sections[id]}</b>
-              <span>{value[id]}</span>
+              <span data-problem={(id === 'setup' && problems > 0) || undefined}>{value[id]}</span>
             </button>
           ))}
         </div>
@@ -506,23 +554,11 @@ function SectionList({
   )
 }
 
-/** WestPlay's pages elsewhere, at the foot of the list: each by its own name and mark (Simple Icons' glyphs, CC0). */
+/** TruckPlay's pages elsewhere, at the foot of the list: each by its own name and mark (Simple Icons' glyphs, CC0). */
 const SOCIALS: { site: Social; name: string; glyph: string }[] = [
   {
-    site: 'youtube',
-    name: 'YouTube',
-    glyph:
-      'M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z',
-  },
-  {
-    site: 'discord',
-    name: 'Discord',
-    glyph:
-      'M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.865-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.03zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z',
-  },
-  {
     site: 'patreon',
-    name: 'Patreon',
+    name: 'TruckPlay on Patreon',
     glyph:
       'M22.957 7.21c-.004-3.064-2.391-5.576-5.191-6.482-3.478-1.125-8.064-.962-11.384.604C2.357 3.231 1.093 7.391 1.046 11.54c-.039 3.411.302 12.396 5.369 12.46 3.765.047 4.326-4.804 6.068-7.141 1.24-1.662 2.836-2.132 4.801-2.618 3.376-.836 5.678-3.501 5.673-7.031Z',
   },
@@ -546,7 +582,7 @@ function mapValue(status: HostStatus | null, progress: MapProgress, cw: Companio
   }
 }
 
-/** WestPlay's version, once the app has said. */
+/** TruckPlay's version, once the app has said. */
 function useVersion(): string {
   const [version, setVersion] = useState('')
   useEffect(() => {

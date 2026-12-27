@@ -1,6 +1,6 @@
 import type { AppIconRole } from '../../shared/icons'
 
-/** Every app WestPlay knows, in Home grid order. */
+/** Every app TruckPlay knows, in Home grid order. */
 export const APP_IDS = [
   'maps',
   'music',
@@ -8,6 +8,16 @@ export const APP_IDS = [
   'youtube',
   'youtubeMusic',
   'player',
+  'radio',
+  'truck',
+  'clock',
+  'games',
+  'tools',
+  'twitch',
+  'kick',
+  'vimeo',
+  'instagram',
+  'facebook',
   'safari',
   'podcasts',
   'phone',
@@ -32,6 +42,16 @@ export const APPS: Record<AppId, AppDefinition> = {
   youtube: { id: 'youtube', icon: 'youtube' },
   youtubeMusic: { id: 'youtubeMusic', icon: 'youtubeMusic' },
   player: { id: 'player', icon: 'player' },
+  radio: { id: 'radio', icon: 'radio' },
+  truck: { id: 'truck', icon: 'truck' },
+  clock: { id: 'clock', icon: 'clock' },
+  games: { id: 'games', icon: 'games' },
+  tools: { id: 'tools', icon: 'tools' },
+  twitch: { id: 'twitch', icon: 'twitch' },
+  kick: { id: 'kick', icon: 'kick' },
+  vimeo: { id: 'vimeo', icon: 'vimeo' },
+  instagram: { id: 'instagram', icon: 'instagram' },
+  facebook: { id: 'facebook', icon: 'facebook' },
   safari: { id: 'safari', icon: 'safari' },
   podcasts: { id: 'podcasts', icon: 'podcasts' },
   phone: { id: 'phone', icon: 'phone' },

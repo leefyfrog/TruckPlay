@@ -1,6 +1,8 @@
+import { onTick } from '../../state/stir'
 import { useEffect, useMemo, useState } from 'react'
 import { create } from 'zustand'
-import { createJSONStorage, persist } from 'zustand/middleware'
+import { persist } from 'zustand/middleware'
+import { keptStorage } from '../../state/keptStorage'
 import {
   type YouTubeMusicAnswers,
   type YouTubeMusicBrowse,
@@ -18,6 +20,7 @@ import {
 } from '../../../shared/host'
 import type { MediaSource } from '../../../shared/media'
 import { createAsking } from '../asking'
+import { fading } from '../fade'
 import { positionOf, type Timed } from '../music/time'
 import { keptAccount } from '../youtube/account'
 import type { Hole } from '../youtube/youtube'
@@ -37,7 +40,7 @@ export type {
 } from '../../../shared/host'
 
 /**
- * The YouTube Music app's state: WestPlay's own app in the look of YouTube Music's own tablet app. YouTube
+ * The YouTube Music app's state: TruckPlay's own app in the look of YouTube Music's own tablet app. YouTube
  * Music's web player, run by the host in a hidden WebView (crates/host youtube_music.rs), plays and answers the
  * app's questions (Home, Explore, a search, an album's songs) from its own page. The app shows what it asked for
  * at once (a song pressed shows here before YouTube Music says it plays), then follows what YouTube Music says
@@ -45,7 +48,7 @@ export type {
  *
  * Signed out, YouTube Music is what its web player is then: Home, Explore and Search, every song playing. The
  * sign-in is YouTube's (they share it): Google's own window on the PC's desktop. The host says whether it's
- * signed in and the account's picture, nothing more; those two are kept (shown at once as WestPlay
+ * signed in and the account's picture, nothing more; those two are kept (shown at once as TruckPlay
  * starts, replaced as YouTube Music's page says them). Answers are only shown, held for this session.
  */
 
@@ -130,7 +133,7 @@ const SEARCHES_KEPT = 12
 export const useYouTubeMusic = create<YouTubeMusicState>()(
   persist(
     (): YouTubeMusicState => ({
-      // Outside WestPlay (a plain browser) there's no host to say: the preview starts signed out.
+      // Outside TruckPlay (a plain browser) there's no host to say: the preview starts signed out.
       signedIn: isInHost() ? null : false,
       playing: null,
       signingIn: false,
@@ -154,11 +157,11 @@ export const useYouTubeMusic = create<YouTubeMusicState>()(
     {
       name: 'westplay.youtubeMusic',
       version: 1,
-      storage: createJSONStorage(() => localStorage),
-      // Signed in or not and the account's picture (shown at once as WestPlay starts), and
+      storage: keptStorage(),
+      // Signed in or not and the account's picture (shown at once as TruckPlay starts), and
       // the searches made. Nothing else.
       partialize: (state) => ({ signedIn: state.signedIn, avatar: state.avatar, searches: state.searches }),
-      // Kept by an earlier WestPlay (or edited): only what's sound.
+      // Kept by an earlier TruckPlay (or edited): only what's sound.
       merge: (stored, current) => {
         const { signedIn, avatar, searches } = (stored ?? {}) as Partial<YouTubeMusicState>
         const account = isInHost() ? keptAccount({ signedIn, avatar }) : null
@@ -243,12 +246,20 @@ export function receiveState(message: {
           avatar: message.signedIn ? (message.avatar ?? (signedIn ? avatar : null)) : null,
         }),
   })
+  // Its page is up, nothing playing yet: at the volume kept from last time before the first song, which played its
+  // first moment at full volume otherwise (corrected only as the player said its own, below).
+  if (volumeToGiveBack && message.signedIn !== null && !volumeSentAhead) {
+    const kept = keptVolume()
+    if (kept !== null) youtubeMusic({ action: 'volume', percent: Math.round(kept * 100) })
+    volumeSentAhead = true
+  }
 }
 
 // Signed in or out: nothing's kept of what the account had (its answers asked again, for the other).
 useYouTubeMusic.subscribe((state, before) => {
   if (state.signedIn !== before.signedIn && before.signedIn !== null && state.signedIn !== null) {
     asking.clear()
+    stopExpecting()
     useYouTubeMusic.setState({
       playback: null,
       nowPlaying: false,
@@ -492,6 +503,8 @@ function keptVolume(): number | null {
 
 /** Whether the kept volume is still to be given back since the web player last started. */
 let volumeToGiveBack = false
+/** Whether it was sent ahead of the first song (`receiveState`). */
+let volumeSentAhead = false
 
 /** The player's volume (0 to 1), as it's dragged: shown at once, sent a few times a second (and the last one
  * always), and kept for the next time. */
@@ -598,6 +611,9 @@ export function showToast(text: string): void {
   toastTimer = setTimeout(() => useYouTubeMusic.setState({ toast: null }), 2600)
 }
 
+/** Its name among the cab's players (pauseWithGame.ts). */
+export const PLAYER = 'youtube music'
+
 /** How long YouTube Music has to say it plays what was asked for, before the app says it couldn't. */
 const PLAY_WAIT = 15000
 let playWait: ReturnType<typeof setTimeout> | undefined
@@ -653,7 +669,8 @@ export function receivePlayback(playback: YouTubeMusicPlayback | null): void {
       duration: playback.duration || playback.track.duration,
       shuffle: playback.shuffle,
       repeat: playback.repeat,
-      volume: playback.volume,
+      // A fade's steps aren't the volume the player chose (fade.ts).
+      volume: fading(PLAYER) ? (was?.volume ?? playback.volume) : playback.volume,
       video: playback.video,
       queue: playback.queue,
       start: playback.start,
@@ -664,7 +681,7 @@ export function receivePlayback(playback: YouTubeMusicPlayback | null): void {
     },
   })
   // The volume kept from last time, given back once the player says its own.
-  if (volumeToGiveBack && playback.volume !== null) {
+  if (volumeToGiveBack && playback.volume !== null && !fading(PLAYER)) {
     volumeToGiveBack = false
     const kept = keptVolume()
     if (kept !== null && Math.abs(kept - playback.volume) > 0.005) setVolume(kept, true)
@@ -743,7 +760,7 @@ export function useYouTubeMusicSource(): { source: MediaSource; artwork: string 
     if (!playback) return null
     return {
       source: {
-        id: 'westplay-youtube-music',
+        id: 'truckplay-youtube-music',
         service: 'youTubeMusic',
         title: playback.track.title,
         artist: playback.track.artists,
@@ -791,8 +808,7 @@ export function useNow(running: boolean): number {
   const [now, setNow] = useState(() => performance.now())
   useEffect(() => {
     if (!running) return
-    const timer = setInterval(() => setNow(performance.now()), 250)
-    return () => clearInterval(timer)
+    return onTick(() => setNow(performance.now()))
   }, [running])
   return now
 }
@@ -804,6 +820,7 @@ export function useWebPlayer(language: string): void {
     if (!isInHost()) return
     // The volume kept from last time, for when the player says its own (receivePlayback).
     volumeToGiveBack = true
+    volumeSentAhead = false
     youtubeMusic({ action: 'start' })
   }, [])
   useEffect(() => {

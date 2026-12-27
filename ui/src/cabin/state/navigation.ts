@@ -34,9 +34,23 @@ export const RECENTS_LIMIT = APP_IDS.length
  */
 const SIDEBAR_SLOTS: readonly (readonly AppId[])[] = [
   ['maps'],
-  ['music', 'spotify', 'youtubeMusic', 'player', 'podcasts'],
+  ['music', 'spotify', 'youtubeMusic', 'player', 'radio', 'podcasts'],
   ['phone', 'messages'],
-  ['calendar', 'weather', 'settings', 'safari'],
+  [
+    'calendar',
+    'truck',
+    'clock',
+    'games',
+    'tools',
+    'weather',
+    'settings',
+    'twitch',
+    'kick',
+    'vimeo',
+    'instagram',
+    'facebook',
+    'safari',
+  ],
 ]
 
 /** At most this many: the fourth (Calendar, Weather, Settings or Safari) only where the screen has room

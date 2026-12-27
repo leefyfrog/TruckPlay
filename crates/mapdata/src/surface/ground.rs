@@ -3,7 +3,7 @@
 //! whole junctions of painted terrain with invisible lanes over them), unless something else is laid over it: the game
 //! paints paving under lawns.
 
-use std::collections::HashMap;
+use crate::fast::HashMap;
 
 use crate::files::GameFiles;
 use crate::geometry;
@@ -39,7 +39,7 @@ pub struct Paints {
 
 impl Paints {
     pub fn load(files: &GameFiles, materials: &Materials) -> Self {
-        let mut kinds = HashMap::new();
+        let mut kinds = HashMap::default();
         for unit in sii::read_family_or_note(files, "/def/world", "terrain_material") {
             let (Some(token), Some(path)) =
                 (unit.name.strip_prefix("terrain_mat.").and_then(string_to_token), unit.get("path"))
@@ -137,7 +137,7 @@ pub fn side_quads(
     let cols = grid.cols as usize;
     let frames: Vec<([f64; 3], [f64; 2])> = (0..=cols).map(|i| frame(a, b, length, i as f64 / cols as f64, true)).collect();
     let rows = grid.rows as usize + 1;
-    let mut moved: HashMap<(usize, usize), [f64; 3]> = HashMap::new();
+    let mut moved: HashMap<(usize, usize), [f64; 3]> = HashMap::default();
     for &([col, row], offset) in &grid.offsets {
         let at = [0, 1, 2].map(|k| f64::from(a.position[k]) + f64::from(offset[k]));
         moved.insert((col as usize, row as usize), at);

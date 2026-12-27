@@ -31,7 +31,8 @@
 //! - Directory contents: version 1 is text, a name per line, subdirectories marked `*`; version 2 is a
 //!   count (u32), each name's length (u8), then the names, subdirectories marked `/`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
+use crate::fast::HashMap;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read};
@@ -248,7 +249,7 @@ impl Archive {
             }
             other => return Err(ArchiveError::UnsupportedVersion(other)),
         };
-        Ok(Self { path: path.to_owned(), file, length, version, salt, entries, listings: HashMap::new() })
+        Ok(Self { path: path.to_owned(), file, length, version, salt, entries, listings: HashMap::default() })
     }
 
     pub fn path(&self) -> &Path {
@@ -436,8 +437,8 @@ fn zip_entries(file: &File) -> Result<ZipIndex, ArchiveError> {
     }
     let directory = read_exact(file, offset.into(), size as usize)?;
     let mut r = Reader::new(&directory);
-    let mut entries = HashMap::with_capacity(count);
-    let mut listings: HashMap<String, (BTreeSet<String>, BTreeSet<String>)> = HashMap::new();
+    let mut entries = HashMap::with_capacity_and_hasher(count, Default::default());
+    let mut listings: HashMap<String, (BTreeSet<String>, BTreeSet<String>)> = HashMap::default();
     listings.entry(String::new()).or_default();
     for _ in 0..count {
         if r.bytes(4)? != ZIP_CENTRAL {
@@ -562,7 +563,7 @@ const TOO_BIG: &str = "entry larger than any real one (over 1 GiB)";
 
 fn v1_entries(table: &[u8], count: usize) -> Result<HashMap<u64, Entry>, ArchiveError> {
     let mut r = Reader::new(table);
-    let mut entries = HashMap::with_capacity(count);
+    let mut entries = HashMap::with_capacity_and_hasher(count, Default::default());
     for _ in 0..count {
         let hash = r.u64()?;
         let offset = r.u64()?;
@@ -580,7 +581,7 @@ fn v1_entries(table: &[u8], count: usize) -> Result<HashMap<u64, Entry>, Archive
 fn v2_entries(table: &[u8], count: usize, metadata: &[u8]) -> Result<HashMap<u64, Entry>, ArchiveError> {
     let word = |index: usize| -> Result<u32, ArchiveError> { Ok(Reader::at(metadata, index * 4).u32()?) };
     let mut r = Reader::new(table);
-    let mut entries = HashMap::with_capacity(count);
+    let mut entries = HashMap::with_capacity_and_hasher(count, Default::default());
     for _ in 0..count {
         let hash = r.u64()?;
         let first = r.u32()? as usize;

@@ -24,7 +24,7 @@ describe('power', () => {
       { type: 'electrics', on: false, at: 0 },
       { type: 'electrics', on: true, at: 1000, truckScreen: false },
     ])
-    expect(state).toEqual({ phase: 'connecting', since: 1000, observed: true })
+    expect(state).toMatchObject({ phase: 'connecting', since: 1000, observed: true })
   })
 
   it('advances splash → connecting → on with time', () => {
@@ -77,4 +77,15 @@ describe('nextPhaseAt', () => {
       expect(power(connecting, { type: 'tick', at: nextPhaseAt(connecting) ?? 0 }).phase).toBe('on')
     }
   })
+})
+
+it("shows the truck's brand after all as its own screen is told of, after a truck with the tablet", () => {
+  const off = { phase: 'off', since: 0, observed: true } as const
+  const on = power(off, { type: 'electrics', on: true, at: 1000, truckScreen: false })
+  expect(on.phase).toBe('connecting')
+  expect(power(on, { type: 'ownScreen', at: 1300 })).toMatchObject({ phase: 'splash', since: 1300 })
+  // Too late, or a truck whose screen came on mid-drive: as it is.
+  expect(power(on, { type: 'ownScreen', at: 3000 }).phase).toBe('connecting')
+  const first = power({ ...off, observed: false }, { type: 'electrics', on: true, at: 0 })
+  expect(power(first, { type: 'ownScreen', at: 100 }).phase).toBe('connecting')
 })

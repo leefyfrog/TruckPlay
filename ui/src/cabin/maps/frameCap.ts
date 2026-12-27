@@ -12,13 +12,22 @@
 
 /** The fewest the map is drawn a second when it isn't drawn on every display frame. */
 export const LEAST_PACE = 70
+/** The fewest in light mode: half a 60 Hz display's (the host hands over up to 40 then: crates/host light.rs). */
+export const LIGHT_PACE = 29
+/** And while the game is short of frames: a third of a 60 Hz display's. */
+export const STRAIN_PACE = 19
+/** Frames this long (ms) are a slow display's own, not a quicker one's come late. */
+const SLOWEST_LATE_MS = 31
 /** How many display frames' lengths the display's is measured over (the mean of their middle half: a frame the page
  * was late for doesn't move it, nor frames whose timing wavers either way). */
 const MEASURED = 32
 
 /** The display frames from one the map is drawn on to the next, at a display frame of `frameMs`. */
-export function framesApart(frameMs: number): number {
-  return Math.max(1, Math.floor(1000 / frameMs / LEAST_PACE))
+export function framesApart(frameMs: number, least = LEAST_PACE): number {
+  const apart = Math.max(1, Math.floor(1000 / frameMs / least))
+  // Meant to draw less, on a display that would have it on every frame: a 60 Hz one whose frames come late, mostly, the
+  // graphics card behind with its work. The map on every other one lets it catch up.
+  return apart === 1 && least < LEAST_PACE && frameMs < SLOWEST_LATE_MS ? 2 : apart
 }
 
 /** The display's frame length, ms, from the times between the last display frames (`gaps`, newest last); a 60th
@@ -33,8 +42,8 @@ export function displayFrameMs(gaps: readonly number[]): number {
 /** Whether the display frame at `now` is one the map is drawn on, the map last drawn at `last` (ms): when
  * [`framesApart`] frames have gone by since (half a frame early is in time: a frame's timing wavers). After a pause,
  * at once. */
-export function mapFrameDue(now: number, last: number, frameMs: number): boolean {
-  return now - last >= (framesApart(frameMs) - 0.5) * frameMs
+export function mapFrameDue(now: number, last: number, frameMs: number, least = LEAST_PACE): boolean {
+  return now - last >= (framesApart(frameMs, least) - 0.5) * frameMs
 }
 
 /** The display's frames as they come: their lengths, kept for [`displayFrameMs`]. */

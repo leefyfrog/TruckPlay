@@ -63,6 +63,20 @@ export function zoomForSpeed(speed: number): number {
   return 17.2 - eased * 1.3
 }
 
+/** How far before a turn the map starts to come closer (seconds at the speed driven, within so many metres), and by how
+ * much at the turn. */
+const TURN_SECONDS = 9
+const TURN_METRES: readonly [number, number] = [70, 260]
+const TURN_CLOSER = 1.1
+
+/** What a turn `metres` ahead (on the ground) adds to the following camera's zoom at `speed` (m/s): the junction seen
+ * from near as it comes, as satnavs do. */
+export function turnZoom(metres: number, speed: number): number {
+  const far = Math.min(TURN_METRES[1], Math.max(TURN_METRES[0], Math.abs(speed) * TURN_SECONDS))
+  const t = Math.min(1, Math.max(0, (far - metres) / (far * 0.6)))
+  return TURN_CLOSER * t * t * (3 - 2 * t)
+}
+
 /** Exponential smoothing towards `target` with time constant `tau` (ms): frame-rate independent. */
 export function damp(current: number, target: number, dt: number, tau: number): number {
   return target + (current - target) * Math.exp(-dt / tau)
@@ -134,5 +148,73 @@ export function blendPose(from: CameraPose, to: CameraPose, t: number): CameraPo
     zoom: lerp(from.zoom, to.zoom),
     bearing: (((from.bearing + bearingDelta(from.bearing, to.bearing) * t) % 360) + 360) % 360,
     pitch: lerp(from.pitch, to.pitch),
+  }
+}
+
+/** Whether two poses are apart enough to be seen going from one to the other in steps: some 5 m, a tenth of a zoom, or 2
+ * degrees. */
+export function farPose(a: CameraPose, b: CameraPose): boolean {
+  const turned = Math.abs(((a.bearing - b.bearing + 540) % 360) - 180)
+  const moved = Math.hypot(a.center[0] - b.center[0], a.center[1] - b.center[1])
+  return moved > 0.000045 || Math.abs(a.zoom - b.zoom) > 0.1 || turned > 2 || Math.abs(a.pitch - b.pitch) > 2
+}
+
+/** How gently the truck shown goes to where the game says it is, ms: long enough that the reports' unevenness isn't seen,
+ * short enough that it's never off by more than a step. */
+const SETTLE_MS = 350
+/** The turn's: a truck turns slower than its reports waver. */
+const TURN_SETTLE_MS = 110
+/** Further apart than this (m) isn't unevenness: a teleport, a ferry, a new game. */
+const JUMP = 12
+/** No report for this long: the truck stands (the game says nothing new then), or the game does. */
+const QUIET_MS = 160
+
+/** How fast (m/s) the truck goes as the reports' places have it, over all those kept; `null`: too few to say. */
+function measuredSpeed(samples: readonly TruckSample[]): number | null {
+  const [first, last] = [samples[0], samples[samples.length - 1]]
+  if (samples.length < 4 || last.time - first.time < 100) return null
+  return (Math.hypot(last.x - first.x, last.z - first.z) * 1000) / (last.time - first.time)
+}
+
+/**
+ * The truck as the map shows it, moving evenly. The game's reports come 20 times a second, each up to a frame of the
+ * game's old: with the game at 30 frames a second the truck went a metre in one and two in the next, and the map with it.
+ * Here it goes on by its speed, which is even, and settles towards where the reports have it.
+ */
+export function smoothTruck(): (samples: readonly TruckSample[], now: number) => TruckSample | null {
+  let shown: TruckSample | null = null
+  let before = 0
+  return (samples, now) => {
+    const told = truckAt(samples, now - FOLLOW_DELAY_MS)
+    const dt = now - before
+    before = now
+    if (!told) return (shown = null)
+    if (!shown || dt <= 0 || dt > 700) return (shown = told)
+    // The way it goes, by its speed; by the places alone where the two don't agree (the game paused, towed, sliding).
+    let speed = told.speed
+    const measured = measuredSpeed(samples)
+    if (now - samples[samples.length - 1].time > QUIET_MS) speed = 0
+    else if (measured !== null && Math.abs(Math.abs(speed) - measured) > Math.max(1, measured * 0.25)) {
+      speed = Math.sign(speed || 1) * measured
+    }
+    const bearing = (bearingOf(told.heading) * Math.PI) / 180
+    const gone = (speed * dt) / 1000
+    const [x, z] = [shown.x + Math.sin(bearing) * gone, shown.z - Math.cos(bearing) * gone]
+    const off = Math.hypot(told.x - x, told.z - z)
+    if (off > JUMP) return (shown = told)
+    // Standing, and there: exactly there, for the map to rest.
+    const there = speed === 0 && off < 0.02
+    const share = there ? 1 : 1 - Math.exp(-dt / SETTLE_MS)
+    const turn = ((((told.heading - shown.heading) % 1) + 1.5) % 1) - 0.5
+    const turned = Math.abs(turn) < 0.0002 ? 1 : 1 - Math.exp(-dt / TURN_SETTLE_MS)
+    shown = {
+      time: told.time,
+      x: x + (told.x - x) * share,
+      y: told.y,
+      z: z + (told.z - z) * share,
+      heading: (((shown.heading + turn * turned) % 1) + 1) % 1,
+      speed: told.speed,
+    }
+    return shown
   }
 }

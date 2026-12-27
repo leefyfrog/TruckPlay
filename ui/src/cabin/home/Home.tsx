@@ -1,13 +1,15 @@
-import { type PointerEvent as ReactPointerEvent, useLayoutEffect, useRef, useState } from 'react'
+import { type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useAppIcon } from '../state/hooks'
 import { type AppId, APPS, RELEASED_APP_IDS } from '../state/apps'
-import { useLaunchStyle } from '../state/launch'
 import { go, useCabin } from '../state/store'
 import { useText } from '../state/text'
 import { textScale } from '../state/textSize'
 import { DRAG_FROM, releaseSpeed } from '../shell/dragScroll'
 import { CELL, COMPACT_CELL, EDGE_GIVE, LABEL_LINES, pagesOf, pageSize, rowLayout, settlePage } from './pages'
 import './home.css'
+
+/** The page Home was left at: an app closed goes back into its icon there. */
+let pageLeft = 0
 
 /**
  * CarPlay-style Home: the app grid next to the sidebar, in pages as CarPlay's: as many columns and rows as the
@@ -19,7 +21,10 @@ import './home.css'
 export function Home() {
   const pagesElement = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ columns: 4, rows: 2, compact: false, height: 0 })
-  const [page, setPage] = useState(0)
+  const [page, setPage] = useState(pageLeft)
+  useEffect(() => {
+    pageLeft = page
+  }, [page])
   const track = useRef<HTMLDivElement>(null)
   // A press on the pages, and once it's moved sideways, the drag: where it began, its moves (time, x), and the screen
   // pixels to a page pixel (the cab is drawn scaled to its screen).
@@ -103,7 +108,12 @@ export function Home() {
     element.style.transform = `translateX(calc(${-at * 100}% + ${offset}px))`
   }
   // At the page shown as it changes (a dot pressed, fewer pages), moving there.
-  useLayoutEffect(() => place(shown, 0, true), [shown])
+  // (There at once as Home comes: the page it was left at.)
+  const placed = useRef(false)
+  useLayoutEffect(() => {
+    place(shown, 0, placed.current)
+    placed.current = size.height > 0
+  }, [shown, size.height])
 
   const turnTo = (index: number) => {
     setPage(index)
@@ -228,12 +238,11 @@ export function Home() {
 
 /** An app on Home. Its icon is what the app grows out of when it opens, and shrinks back into. */
 function HomeApp({ app }: { app: AppId }) {
-  const launch = useLaunchStyle(app, { kind: 'icon', origin: 'home' })
   const text = useText()
   const icon = useAppIcon(APPS[app].icon)
   return (
     <button type="button" className="app" data-app={app} onClick={() => go({ type: 'openApp', app }, 'home')}>
-      <img src={icon} alt="" style={launch} />
+      <img src={icon} alt="" />
       <span className="label">{text.apps[app]}</span>
     </button>
   )

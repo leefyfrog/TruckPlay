@@ -68,6 +68,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "arrayref"
+version = "0.3.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "76a2e8124351fda1ef8aaaa3bbd7ebbcb486bbcd4225aca0aa0d84bb2db8fecb"
+
+[[package]]
+name = "arrayvec"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+
+[[package]]
 name = "atk"
 version = "0.18.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -443,7 +455,7 @@ dependencies = [
  "bitflags 2.13.2",
  "core-foundation 0.10.1",
  "core-graphics-types",
- "foreign-types",
+ "foreign-types 0.5.0",
  "libc",
 ]
 
@@ -894,12 +906,21 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "foreign-types"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6f339eb8adc052cd2ca78910fda869aefa38d22d5cb648e6485e4d3fc06f3b1"
+dependencies = [
+ "foreign-types-shared 0.1.1",
+]
+
+[[package]]
+name = "foreign-types"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d737d9aa519fb7b749cbc3b962edcf310a8dd1f4b67c91c4f83975dbdd17d965"
 dependencies = [
  "foreign-types-macros",
- "foreign-types-shared",
+ "foreign-types-shared 0.3.1",
 ]
 
 [[package]]
@@ -912,6 +933,12 @@ dependencies = [
  "quote",
  "syn 3.0.6",
 ]
+
+[[package]]
+name = "foreign-types-shared"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00b0228411908ca8685dba7fc2cdd70ec9990a6e753e89b6ac91a84c40fbaf4b"
 
 [[package]]
 name = "foreign-types-shared"
@@ -2162,6 +2189,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "native-tls"
+version = "0.2.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "465500e14ea162429d264d44189adc38b199b62b1c21eea9f69e4b73cb03bbf2"
+dependencies = [
+ "libc",
+ "log",
+ "openssl",
+ "openssl-probe",
+ "openssl-sys",
+ "schannel",
+ "security-framework",
+ "security-framework-sys",
+ "tempfile",
+]
+
+[[package]]
 name = "ndk"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2459,10 +2503,47 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "openssl"
+version = "0.10.83"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5afbb421262f92493420c49d81f59a59357241666f42859ed77403785685df51"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "foreign-types 0.3.2",
+ "libc",
+ "openssl-macros",
+ "openssl-sys",
+]
+
+[[package]]
+name = "openssl-macros"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69b95b14a57dba1226deefbd9a1199f14bd1e8fbe47f87166ce2af627c8f7842"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.6",
+]
+
+[[package]]
 name = "openssl-probe"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7c87def4c32ab89d880effc9e097653c8da5d6ef28e6b539d313baaacfbafcbe"
+
+[[package]]
+name = "openssl-sys"
+version = "0.9.119"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22848cd05d6e4ca75458b03a9723dfec6c9d8827032e53a0d1dc32f2a6e06608"
+dependencies = [
+ "cc",
+ "libc",
+ "pkg-config",
+ "vcpkg",
+]
 
 [[package]]
 name = "option-ext"
@@ -3430,6 +3511,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
+name = "strict-num"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
+
+[[package]]
 name = "string_cache"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3986,6 +4073,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "tiny-skia"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47ffee5eaaf5527f630fb0e356b90ebdec84d5d18d937c5e440350f88c5a91ea"
+dependencies = [
+ "arrayref",
+ "arrayvec",
+ "bytemuck",
+ "cfg-if",
+ "log",
+ "png 0.18.1",
+ "tiny-skia-path",
+]
+
+[[package]]
+name = "tiny-skia-path"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edca365c3faccca67d06593c5980fa6c57687de727a03131735bb85f01fdeeb9"
+dependencies = [
+ "arrayref",
+ "bytemuck",
+ "strict-num",
+]
+
+[[package]]
 name = "tinystr"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4234,10 +4347,138 @@ dependencies = [
 ]
 
 [[package]]
+name = "truckplay-app"
+version = "2.4.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-updater",
+ "truckplay-host",
+ "truckplay-mapdata",
+ "truckplay-setup",
+ "truckplay-shared",
+]
+
+[[package]]
+name = "truckplay-cluster"
+version = "2.4.1"
+dependencies = [
+ "tiny-skia",
+ "ttf-parser",
+]
+
+[[package]]
+name = "truckplay-host"
+version = "2.4.1"
+dependencies = [
+ "base64 0.22.1",
+ "image",
+ "lofty",
+ "native-tls",
+ "serde",
+ "serde_json",
+ "truckplay-cluster",
+ "truckplay-mapdata",
+ "truckplay-setup",
+ "truckplay-shared",
+ "webview2-com",
+ "windows",
+ "windows-core",
+ "windows-future",
+ "windows-numerics",
+ "zip",
+]
+
+[[package]]
+name = "truckplay-installer"
+version = "2.4.1"
+dependencies = [
+ "embed-resource",
+ "flate2",
+ "tiny-skia",
+ "truckplay-cluster",
+ "windows",
+]
+
+[[package]]
+name = "truckplay-mapdata"
+version = "2.4.1"
+dependencies = [
+ "aes",
+ "cbc",
+ "flate2",
+ "i_overlay",
+ "serde_json",
+ "truckplay-cluster",
+ "truckplay-shared",
+]
+
+[[package]]
+name = "truckplay-maps"
+version = "2.4.1"
+dependencies = [
+ "mimalloc",
+ "serde_json",
+ "truckplay-mapdata",
+ "truckplay-setup",
+ "truckplay-shared",
+ "windows",
+]
+
+[[package]]
+name = "truckplay-plugin"
+version = "2.4.1"
+dependencies = [
+ "iced-x86",
+ "memchr",
+ "minhook",
+ "truckplay-shared",
+ "windows",
+]
+
+[[package]]
+name = "truckplay-probe"
+version = "2.4.1"
+dependencies = [
+ "truckplay-shared",
+ "windows",
+]
+
+[[package]]
+name = "truckplay-setup"
+version = "2.4.1"
+dependencies = [
+ "flate2",
+ "png 0.18.1",
+ "serde",
+ "serde_json",
+ "truckplay-mapdata",
+ "truckplay-shared",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
+name = "truckplay-shared"
+version = "2.4.1"
+dependencies = [
+ "serde",
+ "windows",
+]
+
+[[package]]
 name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
+
+[[package]]
+name = "ttf-parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
 name = "typeid"
@@ -4311,6 +4552,12 @@ dependencies = [
  "serde_core",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "vcpkg"
+version = "0.2.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "version-compare"
@@ -4571,104 +4818,6 @@ name = "weezl"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
-
-[[package]]
-name = "westplay-app"
-version = "2.4.1"
-dependencies = [
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-updater",
- "westplay-host",
- "westplay-mapdata",
- "westplay-setup",
-]
-
-[[package]]
-name = "westplay-host"
-version = "2.4.1"
-dependencies = [
- "base64 0.22.1",
- "image",
- "lofty",
- "serde",
- "serde_json",
- "webview2-com",
- "westplay-mapdata",
- "westplay-setup",
- "westplay-shared",
- "windows",
- "windows-core",
- "windows-future",
- "windows-numerics",
- "zip",
-]
-
-[[package]]
-name = "westplay-mapdata"
-version = "2.4.1"
-dependencies = [
- "aes",
- "cbc",
- "flate2",
- "i_overlay",
- "serde_json",
- "westplay-shared",
-]
-
-[[package]]
-name = "westplay-maps"
-version = "2.4.1"
-dependencies = [
- "mimalloc",
- "serde_json",
- "westplay-mapdata",
- "westplay-setup",
- "westplay-shared",
- "windows",
-]
-
-[[package]]
-name = "westplay-plugin"
-version = "2.4.1"
-dependencies = [
- "iced-x86",
- "minhook",
- "westplay-shared",
- "windows",
-]
-
-[[package]]
-name = "westplay-probe"
-version = "2.4.1"
-dependencies = [
- "westplay-shared",
- "windows",
-]
-
-[[package]]
-name = "westplay-setup"
-version = "2.4.1"
-dependencies = [
- "flate2",
- "png 0.18.1",
- "serde",
- "serde_json",
- "westplay-mapdata",
- "westplay-shared",
- "windows",
- "windows-core",
-]
-
-[[package]]
-name = "westplay-shared"
-version = "2.4.1"
-dependencies = [
- "serde",
- "windows",
-]
 
 [[package]]
 name = "winapi"

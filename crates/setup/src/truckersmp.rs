@@ -14,17 +14,50 @@
 //!
 //! On its ProMods servers TruckersMP mounts ProMods too, from the player's own folders, beside its packs; a
 //! session that did ([`promods`]) plays ProMods' map, kept apart from the other servers' (owner 2026-11-03:
-//! WestPlay took every TruckersMP player to be on Simulation 1's map).
+//! TruckPlay took every TruckersMP player to be on Simulation 1's map).
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use crate::game::Kind;
 use crate::places;
 use crate::profiles::{self, Profile};
 
-/// TruckersMP's installation (`%APPDATA%\TruckersMP\installation`), if it's installed.
+/// TruckersMP's installation (`%APPDATA%\TruckersMP\installation`), if it's installed: uninstalling it leaves those files
+/// behind, and its map went on being prepared.
 pub fn installation() -> Option<PathBuf> {
-    installation_in(&places::roaming()?)
+    let dir = installation_in(&places::roaming()?)?;
+    (launcher_there() || used_lately(&dir, SystemTime::now())).then_some(dir)
+}
+
+/// Files the launcher put in place this lately mean it's in use, wherever the launcher is.
+const LATELY: Duration = Duration::from_secs(45 * 24 * 3600);
+
+/// Whether TruckersMP's launcher is there: Windows lists it, or it's where it's put by default.
+fn launcher_there() -> bool {
+    if places::lists_program("truckersmp") {
+        return true;
+    }
+    ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"].iter().filter_map(std::env::var_os).any(|root| {
+        ["TruckersMP Launcher", "TruckersMP", "Programs\\TruckersMP Launcher", "Programs\\TruckersMP"].iter().any(|folder| {
+            let dir = Path::new(&root).join(folder);
+            std::fs::read_dir(dir).into_iter().flatten().flatten().any(|entry| {
+                let name = entry.file_name().to_string_lossy().to_lowercase();
+                name.contains("launcher") && name.ends_with(".exe") || name == "truckersmp.exe"
+            })
+        })
+    })
+}
+
+/// Whether anything of its data was written lately (its launcher updates it for every new version of the game and its
+/// own): a launcher run from a folder of the player's own is listed nowhere.
+fn used_lately(installation: &Path, now: SystemTime) -> bool {
+    let data = installation.join("data");
+    let inside = std::fs::read_dir(&data).into_iter().flatten().flatten().map(|entry| entry.path());
+    inside.chain([data.clone(), installation.to_owned()]).any(|path| {
+        let written = std::fs::metadata(path).and_then(|about| about.modified());
+        written.is_ok_and(|at| now.duration_since(at).map_or(true, |age| age < LATELY))
+    })
 }
 
 fn installation_in(roaming: &Path) -> Option<PathBuf> {
@@ -61,7 +94,7 @@ fn of_truckersmp(pack: &Path) -> bool {
 
 /// The packs a TruckersMP session mounted into the game's mod pool, in the game's order (the log mounts as the
 /// Mod Manager lists, the top first), from its game.log: TruckersMP's own and what it mounted beside them
-/// (ProMods, on its ProMods servers), not WestPlay's own screens (the plugin mounts them in every session);
+/// (ProMods, on its ProMods servers), not TruckPlay's own screens (the plugin mounts them in every session);
 /// `None` if the session wasn't TruckersMP's.
 pub fn mounted(log: &str) -> Option<Vec<PathBuf>> {
     let packs: Vec<PathBuf> = log
@@ -72,7 +105,7 @@ pub fn mounted(log: &str) -> Option<Vec<PathBuf>> {
         })
         .filter(|pack| {
             let name = pack.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
-            !(name.starts_with("westplay") && name.ends_with(".scs"))
+            !((name.starts_with("truckplay") || name.starts_with("westplay")) && name.ends_with(".scs"))
         })
         .collect();
     packs.iter().any(|pack| of_truckersmp(pack)).then_some(packs)
@@ -84,7 +117,7 @@ pub fn promods(packs: &[PathBuf]) -> bool {
     packs.iter().any(|pack| !of_truckersmp(pack))
 }
 
-/// The packs the last TruckersMP session mounted, as WestPlay kept them (`record`: a file of WestPlay's),
+/// The packs the last TruckersMP session mounted, as TruckPlay kept them (`record`: a file of TruckPlay's),
 /// those still there; `None` before any.
 pub fn remembered(record: &Path) -> Option<Vec<PathBuf>> {
     let text = std::fs::read_to_string(record).ok()?;
@@ -136,15 +169,27 @@ mod tests {
 00:00:03.363 : [fs] device C:\Users\someone\AppData\Roaming\TruckersMP\installation/data/ets2/mods/hq_final.mp mounted to mod pool.
 00:00:03.513 : [ufs] mod pool: 25 packs, 15514 files, 2540 dirs
 00:00:12.784 : [fs] device D:/Games/Euro Truck Simulator 2/dlc_east.scs mounted to scs pool.
-00:00:29.354 : [fs] device C:/Users/someone/Documents/WestPlay/westplay.scs mounted to mod pool.
+00:00:29.354 : [fs] device C:/Users/someone/Documents/TruckPlay/truckplay.scs mounted to mod pool.
 ";
 
     // On a ProMods server: ProMods' archives from the player's mod folder, beside TruckersMP's own.
     const PROMODS_LOG: &str = r"00:00:02.327 : [fs] device C:\Users\someone\AppData\Roaming\TruckersMP\installation/data/ets2/mods/data1.mp mounted to mod pool.
 00:00:02.901 : [fs] device C:/Users/someone/Documents/Euro Truck Simulator 2/mod/promods-eu-map-v284.scs mounted to mod pool.
 00:00:02.955 : [fs] device C:/Users/someone/Documents/Euro Truck Simulator 2/mod/promods-eu-models-v284.scs mounted to mod pool.
-00:00:29.354 : [fs] device C:/Users/someone/Documents/WestPlay/westplay.scs mounted to mod pool.
+00:00:29.354 : [fs] device C:/Users/someone/Documents/TruckPlay/truckplay.scs mounted to mod pool.
 ";
+
+    #[test]
+    fn files_left_by_an_uninstall_are_told_by_their_age() {
+        let root = std::env::temp_dir().join(format!("truckplay-tmp-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("data").join("ets2")).unwrap();
+        let now = SystemTime::now();
+        assert!(used_lately(&root, now));
+        assert!(!used_lately(&root, now + 2 * LATELY));
+        // A clock set back: not old.
+        assert!(used_lately(&root, now - LATELY));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn reads_the_packs_a_truckersmp_session_mounted_in_order() {
@@ -182,7 +227,7 @@ mod tests {
 
     #[test]
     fn finds_the_installation_and_its_packs() {
-        let roaming = std::env::temp_dir().join(format!("westplay-tmp-{}", std::process::id()));
+        let roaming = std::env::temp_dir().join(format!("truckplay-tmp-{}", std::process::id()));
         let data = roaming.join("TruckersMP").join("installation").join("data");
         for (folder, file) in [
             ("ets2", "hq_final.mp"),

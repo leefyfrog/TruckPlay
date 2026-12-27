@@ -10,7 +10,8 @@
 //! the item is (a negative scale mirroring it). A model whose triangles can't be read is its box (the `.pmg`
 //! header's: within 1.7–2.9 m of the game's own bounds of `flats_close_01_be_lux` at four places in Berlin).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use crate::fast::{HashMap, HashSet};
 
 use crate::area;
 use crate::files::GameFiles;

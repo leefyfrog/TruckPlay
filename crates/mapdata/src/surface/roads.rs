@@ -5,7 +5,7 @@
 //! models carry beside it (a hard shoulder, a sidewalk) is quiet ground. Road pieces are short: a run of them with the
 //! same cross-section is a chain, and a chain's edges ease along its whole length to what they meet at its two ends.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 
 use crate::files::GameFiles;
 use crate::lanes;
@@ -96,8 +96,8 @@ pub struct Looks {
 
 impl Looks {
     pub fn load(files: &GameFiles, materials: &Materials, rules: &Rules) -> Self {
-        let mut looks = HashMap::new();
-        let mut spans: HashMap<String, Option<Span>> = HashMap::new();
+        let mut looks = HashMap::default();
+        let mut spans: HashMap<String, Option<Span>> = HashMap::default();
         for unit in sii::read_family_or_note(files, "/def/world", "road_look") {
             let Some(token) = unit.name.strip_prefix("road.").and_then(string_to_token) else { continue };
             let number = |key: &str| unit.get(key).and_then(|value| value.parse::<f64>().ok());
@@ -124,7 +124,7 @@ impl Looks {
             };
             looks.insert(token, look);
         }
-        let mut edges = HashMap::new();
+        let mut edges = HashMap::default();
         for unit in sii::read_family_or_note(files, "/def/world", "road_edge") {
             let (Some(token), Some(model)) =
                 (unit.name.strip_prefix("road_edge.").and_then(string_to_token), unit.get("model"))
@@ -391,7 +391,7 @@ impl Network {
             _ => 0.0,
         };
         let sections: HashMap<usize, Section> = roads.into_iter().collect();
-        let mut ends: HashMap<u64, Vec<(usize, bool)>> = HashMap::new();
+        let mut ends: HashMap<u64, Vec<(usize, bool)>> = HashMap::default();
         let mut order: Vec<usize> = sections.keys().copied().collect();
         order.sort_unstable();
         for &index in &order {
@@ -412,7 +412,7 @@ impl Network {
             let same_way = from.1 != other.1;
             same_section(&sections[&from.0], &sections[&other.0], same_way).then_some(other)
         };
-        let mut placed: HashMap<usize, (u32, f64, bool)> = HashMap::new();
+        let mut placed: HashMap<usize, (u32, f64, bool)> = HashMap::default();
         let mut chains: Vec<Chain> = Vec::new();
         for &first in &order {
             if placed.contains_key(&first) {
@@ -420,7 +420,7 @@ impl Network {
             }
             // Walk back to where the chain starts, then along it. (A loop of road ends where it began.)
             let (mut at, mut forward) = (first, true);
-            let mut seen = HashSet::from([first]);
+            let mut seen = HashSet::from_iter([first]);
             loop {
                 let (start, end) = ends_of(at);
                 let (node, this_end) = if forward { (start, (at, false)) } else { (end, (at, true)) };

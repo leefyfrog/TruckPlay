@@ -1,6 +1,7 @@
 import { type CSSProperties, type PointerEvent, type ReactNode, useContext } from 'react'
 import { hvtMapMessage } from '../../cabin/maps/blockedMap'
 import { count, fill, list, percent, type Words } from '../onboarding/words'
+import { timeWords, useTimeLeft } from '../mapTime'
 import type { ProfileCheck } from '../setup'
 import type { MapStage, MapStatus } from '../useHostStatus'
 import { KEY_PRESETS, type KeyCode, type KeyPreset } from '../useSettings'
@@ -33,6 +34,7 @@ export function Panel({
   title,
   sub,
   children,
+  foot,
   back,
   action,
 }: {
@@ -41,6 +43,8 @@ export function Panel({
   title: string
   sub?: ReactNode
   children?: ReactNode
+  /** Always in sight over the buttons, however long the rest. */
+  foot?: ReactNode
   back?: () => void
   action?: ReactNode
 }) {
@@ -66,6 +70,7 @@ export function Panel({
         </p>
       )}
       {children && <div className="ob-content">{children}</div>}
+      {foot && <div className="ob-foot">{foot}</div>}
       {(back || action) && (
         <div className="ob-actions ob-in" style={n(6)}>
           {back && (
@@ -256,9 +261,13 @@ export function Checking() {
 export function MapProgress({ shown, stage, finished }: { shown: number; stage: MapStage | null; finished: boolean }) {
   const words = useWords()
   const reached = finished ? MAP_STAGES.length - 1 : MAP_STAGES.findIndex((known) => known.stage === stage)
+  const left = useTimeLeft(shown, !finished && stage !== null)
   return (
     <div className="ob-build ob-in" style={n(4)}>
-      <span className="ob-percent">{percent(words, finished ? 1 : shown)}</span>
+      <span className="ob-percent">
+        {percent(words, finished ? 1 : shown)}
+        {left !== null && <small className="ob-left">{timeWords(words.locale, left)}</small>}
+      </span>
       <i className="ob-bar">
         <i style={{ width: `${(finished ? 1 : shown) * 100}%` }} />
       </i>
@@ -300,10 +309,13 @@ function Mouse({ side }: { side: 'back' | 'forward' }) {
 export function ProfileRow({
   profile,
   map: state,
+  mapped = false,
   leftOut = [],
 }: {
   profile: ProfileCheck
   map?: MapStatus
+  /** Shown for its map (the Map page): not ticked before the host has said how it is. */
+  mapped?: boolean
   leftOut?: string[]
 }) {
   const { words, code } = useContext(WordsContext)
@@ -322,7 +334,7 @@ export function ProfileRow({
       ? ` (${count(words, w.unreadable, profile.unreadable)})`
       : ''
   const building = state?.state === 'building' ? ` · ${percent(words, state.done)}` : ''
-  const waiting = state !== undefined && state.state !== 'ready'
+  const waiting = state ? state.state !== 'ready' : mapped
   return (
     <Row
       title={profile.name}
@@ -344,11 +356,14 @@ export function mapOf(words: Words, profile: ProfileCheck): string {
 export function KeyChooser({
   value,
   disabled,
+  taken,
   place,
   choose,
 }: {
   value: KeyCode
   disabled?: boolean
+  /** Whether a key is a keybind's already: it can't be chosen. */
+  taken?(key: KeyCode): boolean
   place: number
   choose(key: KeyCode): void
 }) {
@@ -361,7 +376,7 @@ export function KeyChooser({
           key={key.value}
           className="ob-key"
           data-chosen={KEY_PRESETS[key.value] === value || undefined}
-          disabled={disabled}
+          disabled={disabled || taken?.(KEY_PRESETS[key.value])}
           onClick={() => choose(KEY_PRESETS[key.value])}
         >
           {key.cap(words)}

@@ -7,10 +7,10 @@ import { installUpdate, noteLines, type Offer, onUpdateProgress, type Progress }
 import type { CompanionWords } from './words'
 
 /**
- * An update to WestPlay, offered in a sheet over the room: its version, what's new (the changelog's notes,
+ * An update to TruckPlay, offered in a sheet over the room: its version, what's new (the changelog's notes,
  * in English as they're written), and Later or Update. Updating downloads it (its progress shown), then
- * Windows' installer puts it in and starts WestPlay again: the app quits for it. The game has to be closed:
- * the plugin it loaded is this WestPlay's.
+ * Windows' installer puts it in and starts TruckPlay again: the app quits for it. The game has to be closed:
+ * the plugin it loaded is this TruckPlay's.
  */
 export function UpdateSheet({ cw, offer, close }: { cw: CompanionWords; offer: Offer; close(): void }) {
   const w = cw.update
@@ -31,7 +31,7 @@ export function UpdateSheet({ cw, offer, close }: { cw: CompanionWords; offer: O
     setProgress(null)
     screen.banner(banner(w.banners.updating, true))
     try {
-      // Comes back only if it couldn't be installed: otherwise WestPlay quits for the installer.
+      // Comes back only if it couldn't be installed: otherwise TruckPlay quits for the installer.
       await installUpdate()
     } catch (e) {
       setError(String(e) === 'gameRunning' ? null : `${w.failed} ${explain(words, e)}`)
@@ -103,12 +103,12 @@ function percent(progress: Progress, locale: string): string {
 }
 
 /**
- * After an update, the new WestPlay's plugin and mod go into each game set up (setup's `outdated`: ETS2's, ATS's),
+ * After an update, the new TruckPlay's plugin and mod go into each game set up (setup's `outdated`: ETS2's, ATS's),
  * one after the other, once the games are closed: on their own when they can, the screen saying so. A game folder that needs administrator rights (or the
  * player said no to Windows) asks first, in a sheet, until it's done or put off (the Setup page's reinstall
  * then).
  */
-export function FinishUpdate({ cw, setup }: { cw: CompanionWords; setup: SetupState }) {
+export function FinishUpdate({ cw, setup, ended }: { cw: CompanionWords; setup: SetupState; ended(): void }) {
   const w = cw.update.finish
   const words = useWords()
   const screen = useScreen()
@@ -139,6 +139,7 @@ export function FinishUpdate({ cw, setup }: { cw: CompanionWords; setup: SetupSt
         if (left.length === 0) {
           screen.reboot()
           screen.banner(banner(cw.update.banners.updated))
+          ended()
         }
       }
     } catch (e) {
@@ -158,12 +159,16 @@ export function FinishUpdate({ cw, setup }: { cw: CompanionWords; setup: SetupSt
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [game?.dir, running])
 
+  const putOff = () => {
+    setLater(true)
+    ended()
+  }
   const plugin = report?.plugin
   const administrator = plugin?.state === 'needsAdministrator' || plugin?.state === 'declined'
   const asks = administrator || plugin?.state === 'failed'
   if (!game || done || later || !(asks || report?.modError || error)) return null
   return (
-    <div className="cp-veil" onClick={working ? undefined : () => setLater(true)}>
+    <div className="cp-veil" onClick={working ? undefined : putOff}>
       <section className="cp-sheet" role="dialog" aria-label={w.title} onClick={(event) => event.stopPropagation()}>
         <h2>{w.title}</h2>
         <p>{w.text}</p>
@@ -189,7 +194,7 @@ export function FinishUpdate({ cw, setup }: { cw: CompanionWords; setup: SetupSt
           </Note>
         )}
         <div className="cp-sheet-actions">
-          <Button glass onClick={() => setLater(true)} disabled={working}>
+          <Button glass onClick={putOff} disabled={working}>
             {cw.update.later}
           </Button>
           <Button onClick={() => finish(administrator)} busy={working} disabled={running !== false}>

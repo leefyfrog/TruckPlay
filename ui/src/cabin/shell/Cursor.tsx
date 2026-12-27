@@ -1,3 +1,4 @@
+import { unseen } from '../state/stir'
 import { useEffect, useRef, useState } from 'react'
 import { postToHost } from '../../shared/host'
 import { useLive } from '../state/store'
@@ -46,7 +47,7 @@ export function Cursor() {
     let lookedAt = 0
     const look = () => {
       const at = where.current
-      if (!at) return
+      if (!at || unseen()) return
       lookedAt = performance.now()
       const wanted = lightUnder(at.x, at.y, showing)
       if (wanted === null) return

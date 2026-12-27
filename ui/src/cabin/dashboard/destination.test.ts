@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { cabClock, type JobInfo, type Telemetry } from '../../shared/host'
 import type { MapLabel } from '../maps/mapData'
-import { stringsFor } from '../state/strings'
+import { STRINGS, stringsFor } from '../state/strings'
 import { destinationView, formatDeadline, nearestCity } from './destination'
 
+await STRINGS.load('en_gb')
+await STRINGS.load('tr_tr')
 const text = stringsFor('en_gb')
 // Thursday (day 3), 14:00.
 const now = 3 * 1440 + 14 * 60
